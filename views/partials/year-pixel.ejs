@@ -1,0 +1,10 @@
+<td>
+  <% if (pixel?.target) { %>
+    <a class="map-pixel" data-state="<%= pixel.state %>" href="/?fecha=<%= pixel.target %><%= habitAnchor %>"
+      title="<%= pixel.label %>" aria-label="<%= pixel.label %>" <% if (isToday) { %>aria-current="date"<% } %>></a>
+  <% } else if (pixel) { %>
+    <span class="map-pixel" data-state="<%= pixel.state %>" title="<%= pixel.label %>" <% if (isToday) { %>aria-current="date"<% } %>>
+      <span class="map-sr-text"><%= pixel.label %></span>
+    </span>
+  <% } %>
+</td>

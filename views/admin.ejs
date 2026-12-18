@@ -1,0 +1,16 @@
+<%- include('partials/header') %>
+<section class="narrow">
+  <p class="eyebrow">Administración local</p>
+  <h1>Cuentas</h1>
+  <p class="muted">Solo se muestran los nombres de usuario. Las contraseñas se guardan como hashes y no se pueden recuperar.</p>
+  <% if (accounts.length) { %>
+    <ul>
+      <% for (const account of accounts) { %>
+        <li><strong><%= account.username %></strong> <span class="muted">(#<%= account.id %>)</span></li>
+      <% } %>
+    </ul>
+  <% } else { %>
+    <p>Aún no hay cuentas.</p>
+  <% } %>
+</section>
+<%- include('partials/footer') %>

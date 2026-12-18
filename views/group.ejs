@@ -1,0 +1,73 @@
+<%- include('partials/header') %>
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">Entre amigos</p>
+    <h1><%= group ? group.title : 'Mi grupo' %></h1>
+    <p>Comparte tu progreso semanal, sin mostrar tus hábitos ni tus registros individuales.</p>
+  </div>
+</div>
+
+<% if (!group) { %>
+  <div class="habit-grid">
+    <section class="card">
+      <h2>Crear un grupo</h2>
+      <p>Recibirás un código para invitar a tus amigos.</p>
+      <form class="stack" action="/grupo/crear" method="post">
+        <label for="group-title">Nombre del grupo</label>
+        <input id="group-title" name="title" maxlength="60" required>
+        <button type="submit">Crear grupo</button>
+      </form>
+    </section>
+    <section class="card">
+      <h2>Unirme a un grupo</h2>
+      <p>Necesitas un código de invitación.</p>
+      <form class="stack" action="/grupo/unirse" method="post">
+        <label for="invite">Código de invitación</label>
+        <input id="invite" name="invite" maxlength="24" autocapitalize="none" spellcheck="false" required>
+        <button type="submit" class="secondary">Unirme</button>
+      </form>
+    </section>
+  </div>
+<% } else { %>
+  <div class="habit-grid group-settings">
+    <section class="card">
+      <p class="eyebrow">Privacidad</p>
+      <h2>Tu resumen</h2>
+      <p class="status-line">Estado: <strong><%= group.sharing ? 'Visible para el grupo' : 'Privado' %></strong></p>
+      <p>Al compartir, tus amigos verán tu porcentaje semanal y los totales por estado. Puedes dejar de compartir cuando quieras.</p>
+      <form action="/grupo/compartir" method="post">
+        <button class="<%= group.sharing ? 'secondary' : 'button' %>" type="submit" name="sharing" value="<%= group.sharing ? 'no' : 'yes' %>"><%= group.sharing ? 'Dejar de compartir' : 'Compartir mi resumen' %></button>
+      </form>
+    </section>
+    <% if (group.inviteCode) { %>
+      <section class="card">
+        <p class="eyebrow">Invitaciones</p>
+        <h2>Invita a tus amigos</h2>
+        <p>Envía este código en privado. Cualquiera con el código puede entrar en tu grupo.</p>
+        <code id="codigo-invitacion"><%= group.inviteCode %></code>
+      </section>
+    <% } %>
+  </div>
+
+  <section aria-labelledby="friends-title">
+    <div class="page-heading section-heading">
+      <div>
+        <p class="eyebrow">Semana del <%= weekStart %></p>
+        <h2 id="friends-title">Resúmenes de amigos</h2>
+      </div>
+    </div>
+    <% if (friends.length === 0) { %>
+      <div class="card empty"><p>Aún no hay amigos compartiendo su resumen.</p></div>
+    <% } else { %>
+      <div class="habit-grid">
+        <% for (const friend of friends) { %>
+          <article class="card">
+            <h3><%= friend.username %></h3>
+            <%- include('partials/progress', { progress: friend.progress, progressLabel: `Progreso semanal de ${friend.username}` }) %>
+          </article>
+        <% } %>
+      </div>
+    <% } %>
+  </section>
+<% } %>
+<%- include('partials/footer') %>

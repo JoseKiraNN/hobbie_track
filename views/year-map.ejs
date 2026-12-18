@@ -1,0 +1,87 @@
+<%- include('partials/header') %>
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">Tu año en píxeles</p>
+    <h1>Mapa anual <span class="map-year"><%= year %></span></h1>
+    <p>De enero a diciembre, cada píxel cuenta un poco de tu historia.</p>
+  </div>
+</div>
+
+<section class="card year-map" aria-labelledby="map-title">
+  <div class="map-toolbar">
+    <div>
+      <p class="eyebrow">Calendario de aventuras</p>
+      <h2 id="map-title"><%= selectedHabit?.title ?? 'Todos tus hábitos' %></h2>
+    </div>
+    <form class="map-filters" action="/mapa" method="get">
+      <div class="stack map-year-field">
+        <label for="map-year">Año</label>
+        <input id="map-year" type="number" name="anio" value="<%= year %>" min="1000" max="9999" inputmode="numeric" required>
+      </div>
+      <div class="stack map-habit-field">
+        <label for="map-habit">Hábito</label>
+        <select id="map-habit" name="habito">
+          <option value="">Todos los hábitos</option>
+          <% for (const habit of habits) { %>
+            <option value="<%= habit.id %>" <%= habit.id === selectedHabit?.id ? 'selected' : '' %>><%= habit.title %></option>
+          <% } %>
+        </select>
+      </div>
+      <button class="secondary" type="submit">Ver mapa</button>
+    </form>
+  </div>
+  <p id="map-hint" class="muted">Cada columna es una semana. La última fila reúne los hábitos semanales. Desliza el mapa si no cabe en tu pantalla.</p>
+  <div class="map-scroll" role="region" aria-labelledby="map-title" aria-describedby="map-hint" tabindex="0">
+    <table class="map-grid" aria-label="Mapa de hábitos de <%= year %>">
+      <colgroup><col></colgroup>
+      <% for (const month of months) { %><colgroup span="<%= month.span %>"></colgroup><% } %>
+      <thead>
+        <tr>
+          <td class="map-corner"></td>
+          <% for (const month of months) { %><th scope="colgroup" colspan="<%= month.span %>"><%= month.label %></th><% } %>
+        </tr>
+      </thead>
+      <tbody>
+        <% const weekdays = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo']; %>
+        <% const habitAnchor = selectedHabit ? `#habito-${selectedHabit.id}` : ''; %>
+        <% for (const [index, weekday] of weekdays.entries()) { %>
+          <tr>
+            <th scope="row" aria-label="<%= weekday %>"><%= weekday.slice(0, 2) %></th>
+            <% for (const week of weeks) { %>
+              <% const pixel = week.days[index]; %>
+              <%- include('partials/year-pixel', { pixel, isToday: pixel?.day === currentDay, habitAnchor }) %>
+            <% } %>
+          </tr>
+        <% } %>
+        <tr class="map-weekly-row">
+          <th scope="row">Semanal</th>
+          <% for (const week of weeks) { %>
+            <%- include('partials/year-pixel', { pixel: week.weekly, isToday: false, habitAnchor }) %>
+          <% } %>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <ul class="map-legend" aria-label="Leyenda del mapa">
+    <% for (const [state, label] of Object.entries(pixelLabels)) { %>
+      <li><span class="map-pixel" data-state="<%= state %>" aria-hidden="true"></span><%= label %></li>
+    <% } %>
+  </ul>
+  <p id="map-readout" class="muted">Selecciona un píxel activo para abrir su registro.</p>
+</section>
+
+<section class="card weekly year-summary" aria-labelledby="annual-progress">
+  <div>
+    <p class="eyebrow">Resumen anual</p>
+    <h2 id="annual-progress">Progreso acumulado</h2>
+    <p class="muted">Cumplido vale 1 y a medias vale 0,5. No cuentan las fechas futuras ni las anteriores a la creación del hábito.</p>
+  </div>
+  <%- include('partials/progress', {
+    progress: total,
+    progressLabel: 'Progreso anual',
+    emptyMessage: 'No hay periodos por registrar para esta vista del año.',
+  }) %>
+</section>
+
+<script src="/assets/year-map.js" defer></script>
+<%- include('partials/footer') %>

@@ -1,0 +1,31 @@
+<%- include('partials/header') %>
+<section class="narrow">
+  <p class="eyebrow">Mis hábitos</p>
+  <h1><%= title %></h1>
+  <div class="card">
+    <% if (error) { %><p class="notice-error" role="alert"><%= error %></p><% } %>
+    <form class="stack" action="<%= form.id === null ? '/habitos' : `/habitos/${form.id}/editar` %>" method="post">
+      <label for="habit-title">Nombre</label>
+      <input id="habit-title" name="title" maxlength="80" placeholder="Ej. Leer, salir a correr" value="<%= form.title %>" required>
+      <label for="cadence">Frecuencia</label>
+      <select id="cadence" name="cadence" aria-describedby="cadence-hint" required>
+        <option value="" <%= Object.hasOwn(cadenceLabels, form.cadence) ? '' : 'selected' %>>Selecciona una frecuencia</option>
+        <% for (const [value, label] of Object.entries(cadenceLabels)) { %>
+          <option value="<%= value %>" <%= value === form.cadence ? 'selected' : '' %>><%= label %></option>
+        <% } %>
+      </select>
+      <small id="cadence-hint">
+        <% if (form.id !== null) { %>
+          Si cambias la frecuencia, se aplicará el próximo lunes (<%= effectiveOn %>). No se perderán tus registros.
+        <% } else { %>
+          El diario tiene un registro cada día; el semanal, uno de lunes a domingo.
+        <% } %>
+      </small>
+      <div class="actions">
+        <button type="submit">Guardar hábito</button>
+        <a href="/">Cancelar</a>
+      </div>
+    </form>
+  </div>
+</section>
+<%- include('partials/footer') %>

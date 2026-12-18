@@ -1,0 +1,292 @@
+import { DatabaseSync } from 'node:sqlite';
+import type { SQLOutputValue } from 'node:sqlite';
+import { isCadence, isStatus, mondayOf, nextMonday, periodStart } from './tracking.ts';
+import type { Cadence, CheckIn, Habit, HabitSchedule, Status } from './tracking.ts';
+
+export interface User {
+  id: number;
+  username: string;
+}
+
+const schema = `
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    password_digest TEXT NOT NULL
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL
+  ) STRICT;
+
+  CREATE INDEX IF NOT EXISTS sessions_expiration ON sessions(expires_at);
+
+  CREATE TABLE IF NOT EXISTS habits (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    starts_on TEXT NOT NULL
+  ) STRICT;
+
+  CREATE INDEX IF NOT EXISTS habits_owner ON habits(user_id, starts_on);
+
+  CREATE TABLE IF NOT EXISTS habit_schedules (
+    habit_id INTEGER NOT NULL REFERENCES habits(id) ON DELETE CASCADE,
+    week_start TEXT NOT NULL,
+    cadence TEXT NOT NULL CHECK (cadence IN ('daily', 'weekly')),
+    PRIMARY KEY (habit_id, week_start)
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS check_ins (
+    habit_id INTEGER NOT NULL REFERENCES habits(id) ON DELETE CASCADE,
+    period_start TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('done', 'partial', 'missed')),
+    PRIMARY KEY (habit_id, period_start)
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS friend_groups (
+    id INTEGER PRIMARY KEY,
+    owner_id INTEGER NOT NULL REFERENCES users(id),
+    title TEXT NOT NULL,
+    invite_code TEXT NOT NULL UNIQUE
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS group_members (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    group_id INTEGER NOT NULL REFERENCES friend_groups(id) ON DELETE CASCADE,
+    sharing INTEGER NOT NULL DEFAULT 0 CHECK (sharing IN (0, 1))
+  ) STRICT;
+
+  CREATE INDEX IF NOT EXISTS members_by_group ON group_members(group_id, sharing);
+`;
+
+const scheduledHabits = `
+  SELECT h.id, h.title, h.starts_on, s.cadence
+  FROM habits h
+  JOIN habit_schedules s ON s.habit_id = h.id AND s.week_start = (
+    SELECT MAX(week_start) FROM habit_schedules WHERE habit_id = h.id AND week_start <= ?
+  )
+  WHERE h.user_id = ? AND h.starts_on <= ?
+`;
+
+type Row = Record<string, SQLOutputValue>;
+
+function text(row: Row, column: string): string {
+  const value = row[column];
+  if (typeof value !== 'string') throw new Error(`Expected text in column ${column}`);
+  return value;
+}
+
+function integer(row: Row, column: string): number {
+  const value = row[column];
+  if (typeof value !== 'number' || !Number.isSafeInteger(value)) throw new Error(`Expected integer in column ${column}`);
+  return value;
+}
+
+function user(row: Row): User {
+  return { id: integer(row, 'id'), username: text(row, 'username') };
+}
+
+function habit(row: Row): Habit {
+  const cadence = text(row, 'cadence');
+  if (!isCadence(cadence)) throw new Error('Invalid stored habit cadence');
+  return { id: integer(row, 'id'), title: text(row, 'title'), startsOn: text(row, 'starts_on'), cadence };
+}
+
+function checkIn(row: Row): CheckIn {
+  const status = text(row, 'status');
+  if (!isStatus(status)) throw new Error('Invalid stored check-in status');
+  return { habitId: integer(row, 'habit_id'), periodStart: text(row, 'period_start'), status };
+}
+
+export class Store {
+  readonly #db: DatabaseSync;
+
+  constructor(filename: string) {
+    this.#db = new DatabaseSync(filename, { enableForeignKeyConstraints: true, timeout: 3000 });
+    try {
+      this.#db.exec('PRAGMA journal_mode = WAL');
+      this.#transaction(() => this.#db.exec(schema));
+    } catch (error) {
+      this.#db.close();
+      throw error;
+    }
+  }
+
+  close(): void {
+    this.#db.close();
+  }
+
+  #transaction<T>(write: () => T): T {
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = write();
+      this.#db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.#db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  createUser(username: string, passwordDigest: string): User | undefined {
+    const row = this.#db.prepare(`
+      INSERT INTO users (username, password_digest) VALUES (?, ?)
+      ON CONFLICT (username) DO NOTHING RETURNING id, username
+    `).get(username, passwordDigest);
+    return row && user(row);
+  }
+
+  findAccount(username: string): (User & { passwordDigest: string }) | undefined {
+    const row = this.#db.prepare('SELECT id, username, password_digest FROM users WHERE username = ?').get(username);
+    return row && { ...user(row), passwordDigest: text(row, 'password_digest') };
+  }
+
+  listUsers(): User[] {
+    return this.#db.prepare('SELECT id, username FROM users ORDER BY id').all().map(user);
+  }
+
+  createSession(userId: number, hash: string, now: number, expiresAt: number): void {
+    this.#transaction(() => {
+      this.#db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(now);
+      this.#db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(hash, userId, expiresAt);
+    });
+  }
+
+  sessionUser(hash: string, now: number): User | undefined {
+    const row = this.#db.prepare(`
+      SELECT u.id, u.username FROM sessions s JOIN users u ON u.id = s.user_id
+      WHERE s.token_hash = ? AND s.expires_at > ?
+    `).get(hash, now);
+    return row && user(row);
+  }
+
+  deleteSession(hash: string): void {
+    this.#db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hash);
+  }
+
+  createHabit(userId: number, title: string, cadence: Cadence, today: string): number {
+    return this.#transaction(() => {
+      const row = this.#db.prepare('INSERT INTO habits (user_id, title, starts_on) VALUES (?, ?, ?) RETURNING id')
+        .get(userId, title, today);
+      if (!row) throw new Error('Habit insert did not return an id');
+      const id = integer(row, 'id');
+      this.#setSchedule(id, mondayOf(today), cadence);
+      return id;
+    });
+  }
+
+  habitsThrough(userId: number, day: string): Habit[] {
+    return this.#db.prepare(`${scheduledHabits} ORDER BY h.id`).all(mondayOf(day), userId, day).map(habit);
+  }
+
+  schedulesBetween(userId: number, from: string, through: string): HabitSchedule[] {
+    const firstWeek = mondayOf(from);
+    return this.#db.prepare(`
+      SELECT h.id, h.title, h.starts_on, s.week_start, s.cadence
+      FROM habits h JOIN habit_schedules s ON s.habit_id = h.id
+      WHERE h.user_id = ? AND h.starts_on <= ? AND s.week_start <= ?
+        AND (s.week_start >= ? OR s.week_start = (
+          SELECT MAX(week_start) FROM habit_schedules WHERE habit_id = h.id AND week_start < ?
+        ))
+    `).all(userId, through, mondayOf(through), firstWeek, firstWeek)
+      .map((row) => ({ ...habit(row), weekStart: text(row, 'week_start') }));
+  }
+
+  habitOnDay(userId: number, habitId: number, day: string): Habit | undefined {
+    const row = this.#db.prepare(`${scheduledHabits} AND h.id = ?`).get(mondayOf(day), userId, day, habitId);
+    return row && habit(row);
+  }
+
+  updateHabit(userId: number, habitId: number, title: string, cadence: Cadence, today: string): boolean {
+    return this.#transaction(() => {
+      const current = this.habitOnDay(userId, habitId, today);
+      if (!current) return false;
+      this.#db.prepare('UPDATE habits SET title = ? WHERE id = ? AND user_id = ?').run(title, habitId, userId);
+      const effective = nextMonday(today);
+      if (cadence === current.cadence) {
+        this.#db.prepare('DELETE FROM habit_schedules WHERE habit_id = ? AND week_start = ?').run(habitId, effective);
+      } else {
+        this.#setSchedule(habitId, effective, cadence);
+      }
+      return true;
+    });
+  }
+
+  #setSchedule(habitId: number, effective: string, cadence: Cadence): void {
+    this.#db.prepare(`
+      INSERT INTO habit_schedules (habit_id, week_start, cadence) VALUES (?, ?, ?)
+      ON CONFLICT (habit_id, week_start) DO UPDATE SET cadence = excluded.cadence
+    `).run(habitId, effective, cadence);
+  }
+
+  recordCheckIn(userId: number, habitId: number, day: string, status: Status): boolean {
+    const current = this.habitOnDay(userId, habitId, day);
+    if (!current) return false;
+    this.#db.prepare(`
+      INSERT INTO check_ins (habit_id, period_start, status) VALUES (?, ?, ?)
+      ON CONFLICT (habit_id, period_start) DO UPDATE SET status = excluded.status
+    `).run(habitId, periodStart(current.cadence, day), status);
+    return true;
+  }
+
+  checkInsThrough(userId: number, day: string): CheckIn[] {
+    return this.checkInsBetween(userId, mondayOf(day), day);
+  }
+
+  checkInsBetween(userId: number, from: string, through: string): CheckIn[] {
+    return this.#db.prepare(`
+      SELECT c.habit_id, c.period_start, c.status FROM check_ins c JOIN habits h ON h.id = c.habit_id
+      WHERE h.user_id = ? AND c.period_start BETWEEN ? AND ?
+    `).all(userId, from, through).map(checkIn);
+  }
+
+  groupFor(userId: number): { title: string; inviteCode: string | null; sharing: boolean } | undefined {
+    const row = this.#db.prepare(`
+      SELECT g.title, m.sharing, CASE WHEN g.owner_id = m.user_id THEN g.invite_code END AS invite_code
+      FROM friend_groups g JOIN group_members m ON m.group_id = g.id WHERE m.user_id = ?
+    `).get(userId);
+    return row && {
+      title: text(row, 'title'),
+      inviteCode: row.invite_code === null ? null : text(row, 'invite_code'),
+      sharing: integer(row, 'sharing') === 1,
+    };
+  }
+
+  createGroup(userId: number, title: string, invite: string): boolean {
+    return this.#transaction(() => {
+      if (this.groupFor(userId)) return false;
+      const row = this.#db.prepare('INSERT INTO friend_groups (owner_id, title, invite_code) VALUES (?, ?, ?) RETURNING id')
+        .get(userId, title, invite);
+      if (!row) throw new Error('Group insert did not return an id');
+      this.#db.prepare('INSERT INTO group_members (user_id, group_id) VALUES (?, ?)').run(userId, integer(row, 'id'));
+      return true;
+    });
+  }
+
+  joinGroup(userId: number, invite: string): 'joined' | 'already-member' | 'invalid-invite' {
+    return this.#transaction(() => {
+      if (this.groupFor(userId)) return 'already-member';
+      const result = this.#db.prepare(`
+        INSERT INTO group_members (user_id, group_id) SELECT ?, id FROM friend_groups WHERE invite_code = ?
+      `).run(userId, invite);
+      return result.changes === 0 ? 'invalid-invite' : 'joined';
+    });
+  }
+
+  setSharing(userId: number, sharing: boolean): boolean {
+    return this.#db.prepare('UPDATE group_members SET sharing = ? WHERE user_id = ?')
+      .run(sharing ? 1 : 0, userId).changes !== 0;
+  }
+
+  sharingFriends(userId: number): User[] {
+    return this.#db.prepare(`
+      SELECT u.id, u.username FROM group_members m JOIN users u ON u.id = m.user_id
+      JOIN group_members viewer ON viewer.group_id = m.group_id
+      WHERE viewer.user_id = ? AND m.user_id <> viewer.user_id AND m.sharing = 1
+      ORDER BY u.username
+    `).all(userId).map(user);
+  }
+}

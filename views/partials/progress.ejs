@@ -1,0 +1,15 @@
+<% const hasCheckIn = typeof checkInStatus === 'string'; %>
+<div class="progress"<% if (hasCheckIn) { %> data-check-in="<%= checkInStatus %>"<% } %>>
+  <% if (progress.due > 0) { %>
+    <div class="progress-value"><strong><%= progress.percent %> %</strong> <span>de progreso<%= hasCheckIn ? ' semanal' : '' %></span></div>
+    <progress value="<%= progress.percent %>" max="100" aria-label="<%= progressLabel %>"><%= progress.percent %> %</progress>
+    <ul class="counts" aria-label="Registros por estado">
+      <li><strong><%= progress.done %></strong> completos</li>
+      <li><strong><%= progress.partial %></strong> a medias</li>
+      <li><strong><%= progress.missed %></strong> no cumplidos</li>
+      <li><strong><%= progress.unlogged %></strong> sin registro</li>
+    </ul>
+  <% } else { %>
+    <p class="muted"><%= typeof emptyMessage === 'string' ? emptyMessage : 'Todavía no hay hábitos para esta semana.' %></p>
+  <% } %>
+</div>

@@ -1,0 +1,78 @@
+<%- include('partials/header') %>
+<div class="page-heading dashboard-heading">
+  <div>
+    <p class="eyebrow">Mi panel</p>
+    <h1>Hola, <%= user.username %></h1>
+    <p>Registra el día y sigue tu progreso semana a semana.</p>
+    <div class="actions">
+      <a class="button" href="/habitos/nuevo">Nuevo hábito</a>
+      <a class="button secondary" href="/mapa?anio=<%= day.slice(0, 4) %>">Ver mapa del año</a>
+    </div>
+  </div>
+  <img class="pixel-scene" src="/assets/campamento.svg" width="480" height="216" alt="">
+</div>
+
+<section class="card weekly" aria-labelledby="weekly-title">
+  <div>
+    <p class="eyebrow">Vista semanal</p>
+    <h2 id="weekly-title">Tu progreso</h2>
+    <p>Del <%= weekStart %> al <%= weekEnd %>.</p>
+    <p class="muted">Un registro a medias vale la mitad. Los periodos futuros no cuentan.</p>
+  </div>
+  <%- include('partials/progress', { progress: total, progressLabel: 'Progreso total de la semana' }) %>
+</section>
+
+<section aria-labelledby="habits-title">
+  <div class="page-heading section-heading">
+    <div>
+      <p class="eyebrow">Registro del <%= selectedDate %></p>
+      <h2 id="habits-title">Tus hábitos</h2>
+    </div>
+    <form class="date-filter" action="/" method="get">
+      <div class="stack date-field">
+        <label for="fecha">Fecha del registro</label>
+        <input id="fecha" type="date" name="fecha" value="<%= day %>" max="<%= currentDay %>" required>
+      </div>
+      <button class="secondary" type="submit">Ver fecha</button>
+      <% if (day !== currentDay) { %><a href="/">Hoy</a><% } %>
+    </form>
+  </div>
+
+  <% if (rows.length === 0) { %>
+    <div class="card empty">
+      <h3>No hay hábitos en esta semana</h3>
+      <p>Cuando crees un hábito, podrás registrar cómo te fue desde ese día.</p>
+    </div>
+  <% } %>
+
+  <div class="habit-grid">
+    <% for (const habit of rows) { %>
+      <article class="card habit" id="habito-<%= habit.id %>">
+        <div class="habit-heading">
+          <div>
+            <span class="badge"><%= cadenceLabels[habit.cadence] %></span>
+            <h3><%= habit.title %></h3>
+          </div>
+          <a href="/habitos/<%= habit.id %>/editar" aria-label="Editar <%= habit.title %>">Editar</a>
+        </div>
+        <%- include('partials/progress', {
+          progress: habit.progress,
+          progressLabel: `Progreso semanal: ${habit.title}`,
+          checkInStatus: habit.status ?? 'unlogged',
+        }) %>
+        <% if (habit.activeOnDay) { %>
+          <p class="status-line"><%= habit.cadence === 'weekly' ? 'Estado de la semana' : 'Estado del día' %>: <strong><%= habit.status ? statusLabels[habit.status] : 'Sin registro' %></strong></p>
+          <form class="status-form" action="/habitos/<%= habit.id %>/registro" method="post" aria-label="Registrar <%= habit.title %>">
+            <input type="hidden" name="day" value="<%= day %>">
+            <% for (const [value, label] of Object.entries(statusLabels)) { %>
+              <button type="submit" name="status" value="<%= value %>" class="secondary<%= value === habit.status ? ' selected' : '' %>"><%= label %></button>
+            <% } %>
+          </form>
+        <% } else { %>
+          <p class="status-line muted">Este hábito aún no existía en la fecha elegida.</p>
+        <% } %>
+      </article>
+    <% } %>
+  </div>
+</section>
+<%- include('partials/footer') %>

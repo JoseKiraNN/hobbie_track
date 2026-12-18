@@ -1,0 +1,30 @@
+<%- include('partials/header') %>
+<section class="welcome">
+  <div class="intro">
+    <p class="eyebrow">Temporada 2027</p>
+    <h1>Una aventura, un hábito a la vez.</h1>
+    <p>Registra tus hábitos diarios o semanales, ve tu progreso y comparte un resumen con tus amigos solo si tú quieres.</p>
+    <img class="pixel-scene" src="/assets/campamento.svg" width="480" height="216" alt="">
+  </div>
+  <div class="card">
+    <h2><%= title %></h2>
+    <% if (error) { %><p class="notice-error" role="alert"><%= error %></p><% } %>
+    <form class="stack" action="/<%= page %>" method="post">
+      <label for="username">Usuario</label>
+      <input id="username" name="username" value="<%= username %>" maxlength="24" autocomplete="username" autocapitalize="none" required
+        <% if (page === 'registro') { %>pattern="[a-zA-Z0-9][a-zA-Z0-9_]{2,23}" aria-describedby="user-hint"<% } %>>
+      <% if (page === 'registro') { %><small id="user-hint">Entre 3 y 24 caracteres: letras sin tildes, números y guion bajo.</small><% } %>
+      <label for="password">Contraseña</label>
+      <input id="password" name="password" type="password" maxlength="<%= passwordLength.max %>" autocomplete="<%= page === 'registro' ? 'new-password' : 'current-password' %>" required
+        <% if (page === 'registro') { %>minlength="<%= passwordLength.min %>" aria-describedby="password-hint"<% } %>>
+      <% if (page === 'registro') { %><small id="password-hint">Usa al menos <%= passwordLength.min %> caracteres.</small><% } %>
+      <button type="submit"><%= title %></button>
+    </form>
+    <% if (page === 'registro') { %>
+      <p class="form-footer">¿Ya tienes cuenta? <a href="/entrar">Inicia sesión</a>.</p>
+    <% } else { %>
+      <p class="form-footer">¿Es tu primera vez? <a href="/registro">Crea tu cuenta</a>.</p>
+    <% } %>
+  </div>
+</section>
+<%- include('partials/footer') %>
