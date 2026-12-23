@@ -46,6 +46,14 @@ const schema = `
     PRIMARY KEY (habit_id, period_start)
   ) STRICT;
 
+  CREATE TABLE IF NOT EXISTS check_in_undo (
+    habit_id INTEGER NOT NULL,
+    period_start TEXT NOT NULL,
+    previous_status TEXT CHECK (previous_status IN ('done', 'partial', 'missed')),
+    PRIMARY KEY (habit_id, period_start),
+    FOREIGN KEY (habit_id, period_start) REFERENCES check_ins(habit_id, period_start) ON DELETE CASCADE
+  ) STRICT;
+
   CREATE TABLE IF NOT EXISTS friend_groups (
     id INTEGER PRIMARY KEY,
     owner_id INTEGER NOT NULL REFERENCES users(id),
@@ -223,13 +231,56 @@ export class Store {
   }
 
   recordCheckIn(userId: number, habitId: number, day: string, status: Status): boolean {
-    const current = this.habitOnDay(userId, habitId, day);
-    if (!current) return false;
-    this.#db.prepare(`
-      INSERT INTO check_ins (habit_id, period_start, status) VALUES (?, ?, ?)
-      ON CONFLICT (habit_id, period_start) DO UPDATE SET status = excluded.status
-    `).run(habitId, periodStart(current.cadence, day), status);
-    return true;
+    return this.#transaction(() => {
+      const current = this.habitOnDay(userId, habitId, day);
+      if (!current) return false;
+      const period = periodStart(current.cadence, day);
+      const entry = this.#db.prepare('SELECT status FROM check_ins WHERE habit_id = ? AND period_start = ?')
+        .get(habitId, period);
+      const previous = entry ? text(entry, 'status') : null;
+      if (previous === status) return true;
+      this.#db.prepare(`
+        INSERT INTO check_ins (habit_id, period_start, status) VALUES (?, ?, ?)
+        ON CONFLICT (habit_id, period_start) DO UPDATE SET status = excluded.status
+      `).run(habitId, period, status);
+      this.#db.prepare(`
+        INSERT INTO check_in_undo (habit_id, period_start, previous_status) VALUES (?, ?, ?)
+        ON CONFLICT (habit_id, period_start) DO UPDATE SET previous_status = excluded.previous_status
+      `).run(habitId, period, previous);
+      return true;
+    });
+  }
+
+  undoableHabitsOn(userId: number, day: string): Set<number> {
+    const monday = mondayOf(day);
+    const rows = this.#db.prepare(`
+      SELECT h.id FROM (${scheduledHabits}) h
+      JOIN check_in_undo u ON u.habit_id = h.id
+        AND u.period_start = CASE h.cadence WHEN 'weekly' THEN ? ELSE ? END
+    `).all(monday, userId, day, monday, day);
+    return new Set(rows.map((row) => integer(row, 'id')));
+  }
+
+  undoCheckIn(userId: number, habitId: number, day: string, expected: Status): 'undone' | 'not-found' | 'unavailable' {
+    return this.#transaction(() => {
+      const current = this.habitOnDay(userId, habitId, day);
+      if (!current) return 'not-found';
+      const period = periodStart(current.cadence, day);
+      const entry = this.#db.prepare(`
+        SELECT c.status, u.previous_status FROM check_ins c
+        JOIN check_in_undo u USING (habit_id, period_start)
+        WHERE c.habit_id = ? AND c.period_start = ?
+      `).get(habitId, period);
+      if (!entry || text(entry, 'status') !== expected) return 'unavailable';
+      if (entry.previous_status === null) {
+        this.#db.prepare('DELETE FROM check_ins WHERE habit_id = ? AND period_start = ?').run(habitId, period);
+      } else {
+        this.#db.prepare('UPDATE check_ins SET status = ? WHERE habit_id = ? AND period_start = ?')
+          .run(text(entry, 'previous_status'), habitId, period);
+        this.#db.prepare('DELETE FROM check_in_undo WHERE habit_id = ? AND period_start = ?').run(habitId, period);
+      }
+      return 'undone';
+    });
   }
 
   checkInsThrough(userId: number, day: string): CheckIn[] {

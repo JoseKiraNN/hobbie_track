@@ -69,7 +69,6 @@ main { padding-block: clamp(1.8rem, 5vw, 3.5rem); }
   background: var(--panel);
   color: var(--mint);
 }
-.brand-year { color: var(--gold); font-weight: 600; }
 nav { display: flex; flex-wrap: wrap; gap: .4rem 1rem; align-items: center; }
 nav a { color: var(--muted); font: 700 .9rem var(--pixel-type); text-decoration: none; }
 nav a[aria-current="page"], nav a:hover { color: var(--mint); text-decoration: underline; }
@@ -80,16 +79,15 @@ nav a[aria-current="page"], nav a:hover { color: var(--mint); text-decoration: u
 .eyebrow::before { content: ""; display: inline-block; width: .5rem; height: .5rem; margin-inline-end: .55rem; background: currentColor; }
 .muted, small, .page-heading p:not(.eyebrow), .intro p:not(.eyebrow) { color: var(--muted); }
 .page-heading { margin-bottom: 1.4rem; }
-.dashboard-heading {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 1.35rem;
-  padding: clamp(1rem, 3vw, 1.7rem);
-  background: var(--panel);
+.dashboard-heading { gap: .6rem; margin-bottom: 1rem; }
+.dashboard-greeting { display: flex; flex: 1 1 7rem; align-items: center; gap: .65rem; }
+.dashboard-greeting h1 { min-width: 0; margin: 0; font-size: clamp(1.15rem, 4vw, 2.1rem); }
+.account-avatar {
+  flex: none;
+  background: var(--well);
   border: 2px solid var(--line);
-  box-shadow: 5px 5px 0 var(--shadow);
+  box-shadow: 3px 3px 0 var(--shadow);
 }
-.dashboard-heading .button { margin-top: .5rem; }
 .pixel-scene {
   display: block;
   width: 100%;
@@ -133,8 +131,25 @@ nav a[aria-current="page"], nav a:hover { color: var(--mint); text-decoration: u
 .habit-heading > div { min-width: 0; }
 .habit:target { border-color: var(--mint); }
 .status-line { border-top: 1px solid var(--line); margin: 1rem 0 .55rem; padding-top: .7rem; }
-.status-form, .actions, .date-filter { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.actions, .date-filter { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
 .date-filter { align-items: end; }
+.check-in-heading { gap: .65rem; margin-bottom: .9rem; }
+.check-in-heading > :first-child { flex: 1 1 8rem; }
+.check-in-heading p:last-child { margin-bottom: 0; }
+.check-in-date { display: flex; flex-wrap: wrap; align-items: start; gap: .75rem; }
+.check-in-date .date-filter { margin-top: .5rem; }
+.check-in-list { gap: .8rem; }
+.check-in-list .habit { padding: .75rem; align-self: start; }
+.habit-heading .badge, .habit-heading h3 { margin-bottom: 0; }
+.habit .status-line { border: 0; margin: .4rem 0; padding: 0; }
+.status-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .4rem; }
+.status-form button { min-height: 2.75rem; padding: .28rem .12rem; overflow-wrap: anywhere; }
+.status-form .quiet { grid-column: 1 / -1; justify-self: start; padding-inline: .65rem; }
+.check-in-date summary, .habit-progress summary { cursor: pointer; color: var(--mint); }
+.habit-progress { margin-top: .65rem; font-size: .9rem; }
+.habit-progress[open] .progress { margin-top: .5rem; }
+.dashboard-summary { margin-top: 1.25rem; }
+.dashboard-camp { margin: 1.15rem auto 0; }
 
 .progress[data-check-in] {
   --meter-color: var(--field-line);
@@ -224,6 +239,7 @@ code {
 .map-toolbar > div { min-width: 0; }
 .map-filters { align-items: end; max-width: 100%; }
 .map-year-field { width: 6rem; }
+.map-period-field { width: 9.5rem; }
 .map-habit-field { width: 13rem; max-width: 100%; }
 .map-scroll {
   overflow-x: auto;
@@ -278,11 +294,32 @@ a.map-pixel:hover, a.map-pixel:focus-visible { z-index: 1; outline: 2px solid va
 .map-legend { display: flex; flex-wrap: wrap; gap: .4rem 1rem; margin: .9rem 0; padding: 0; list-style: none; }
 .map-legend li { display: flex; gap: .4rem; align-items: center; color: var(--muted); font-size: .85rem; }
 #map-readout { min-height: 1.55em; font-size: .9rem; }
-.year-summary { margin-top: 1.25rem; }
+.map-grid-monthly { width: min(100%, 32rem); table-layout: fixed; }
+.map-grid-monthly .map-label-column { width: 2.4rem; }
+.map-grid-monthly th[scope="row"] { position: static; padding-inline: .15rem; }
+.map-grid-monthly .map-pixel {
+  display: grid;
+  place-items: center;
+  inline-size: 100%;
+  block-size: 2.75rem;
+  text-decoration: none;
+}
+.map-day-number { min-inline-size: 1.3rem; background: var(--well); color: var(--ink); text-align: center; }
+#hoy-mapa { scroll-margin-block: 1.5rem; }
+.year-summary, .trend { margin-top: 1.25rem; }
+.trend-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: .8rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.trend-list li { padding: .85rem; background: var(--well); }
+.trend-list h3 { font-size: .95rem; }
 
 @media (min-width: 42rem) {
   .weekly, .habit-grid, .welcome { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .dashboard-heading { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
 }
 
 @media (max-width: 36rem) {

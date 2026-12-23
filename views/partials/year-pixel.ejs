@@ -1,9 +1,11 @@
 <td>
+  <% const dayNumber = showDay && pixel ? Number(pixel.day.slice(-2)) : null; %>
   <% if (pixel?.target) { %>
     <a class="map-pixel" data-state="<%= pixel.state %>" href="/?fecha=<%= pixel.target %><%= habitAnchor %>"
-      title="<%= pixel.label %>" aria-label="<%= pixel.label %>" <% if (isToday) { %>aria-current="date"<% } %>></a>
+      title="<%= pixel.label %>" aria-label="<%= pixel.label %>" <% if (isToday) { %>id="hoy-mapa" aria-current="date"<% } %>><% if (dayNumber !== null) { %><span class="map-day-number" aria-hidden="true"><%= dayNumber %></span><% } %></a>
   <% } else if (pixel) { %>
-    <span class="map-pixel" data-state="<%= pixel.state %>" title="<%= pixel.label %>" <% if (isToday) { %>aria-current="date"<% } %>>
+    <span class="map-pixel" data-state="<%= pixel.state %>" title="<%= pixel.label %>" <% if (isToday) { %>id="hoy-mapa" aria-current="date" tabindex="-1"<% } %>>
+      <% if (dayNumber !== null) { %><span class="map-day-number" aria-hidden="true"><%= dayNumber %></span><% } %>
       <span class="map-sr-text"><%= pixel.label %></span>
     </span>
   <% } %>

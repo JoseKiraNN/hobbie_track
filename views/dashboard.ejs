@@ -1,51 +1,56 @@
 <%- include('partials/header') %>
 <div class="page-heading dashboard-heading">
-  <div>
-    <p class="eyebrow">Mi panel</p>
+  <div class="dashboard-greeting">
+    <svg class="account-avatar" width="40" height="40" viewBox="0 0 13 13" shape-rendering="crispEdges" aria-hidden="true" focusable="false">
+      <path d="<%= avatar.pixels %>" fill="hsl(<%= avatar.hue %> 75% 75%)"/>
+    </svg>
     <h1>Hola, <%= user.username %></h1>
-    <p>Registra el día y sigue tu progreso semana a semana.</p>
-    <div class="actions">
-      <a class="button" href="/habitos/nuevo">Nuevo hábito</a>
-      <a class="button secondary" href="/mapa?anio=<%= day.slice(0, 4) %>">Ver mapa del año</a>
-    </div>
   </div>
-  <img class="pixel-scene" src="/assets/campamento.svg" width="480" height="216" alt="">
+  <a class="button secondary" href="/habitos/nuevo">Nuevo hábito</a>
 </div>
 
-<section class="card weekly" aria-labelledby="weekly-title">
-  <div>
-    <p class="eyebrow">Vista semanal</p>
-    <h2 id="weekly-title">Tu progreso</h2>
-    <p>Del <%= weekStart %> al <%= weekEnd %>.</p>
-    <p class="muted">Un registro a medias vale la mitad. Los periodos futuros no cuentan.</p>
-  </div>
-  <%- include('partials/progress', { progress: total, progressLabel: 'Progreso total de la semana' }) %>
-</section>
-
 <section aria-labelledby="habits-title">
-  <div class="page-heading section-heading">
+  <div class="page-heading check-in-heading">
     <div>
-      <p class="eyebrow">Registro del <%= selectedDate %></p>
-      <h2 id="habits-title">Tus hábitos</h2>
+      <p class="eyebrow"><%= selectedDate %></p>
+      <h2 id="habits-title"><%= isToday ? 'Hoy' : 'Registro del día' %></h2>
+      <% if (isToday && rows.length) { %>
+        <p class="muted"><%= pending === 0 ? 'Todo registrado.' : `${pending} ${pending === 1 ? 'hábito pendiente' : 'hábitos pendientes'}` %></p>
+      <% } %>
     </div>
-    <form class="date-filter" action="/" method="get">
-      <div class="stack date-field">
-        <label for="fecha">Fecha del registro</label>
-        <input id="fecha" type="date" name="fecha" value="<%= day %>" max="<%= currentDay %>" required>
-      </div>
-      <button class="secondary" type="submit">Ver fecha</button>
-      <% if (day !== currentDay) { %><a href="/">Hoy</a><% } %>
-    </form>
+    <div class="check-in-date">
+      <% if (!isToday) { %><a href="/">Volver a hoy</a><% } %>
+      <details>
+        <summary>Cambiar fecha</summary>
+        <form class="date-filter" action="/" method="get">
+          <div class="stack">
+            <label for="fecha">Fecha del registro</label>
+            <input id="fecha" type="date" name="fecha" value="<%= day %>" max="<%= currentDay %>" required>
+          </div>
+          <button class="secondary" type="submit">Ver fecha</button>
+        </form>
+      </details>
+    </div>
   </div>
 
   <% if (rows.length === 0) { %>
     <div class="card empty">
-      <h3>No hay hábitos en esta semana</h3>
-      <p>Cuando crees un hábito, podrás registrar cómo te fue desde ese día.</p>
+      <% if (isToday) { %>
+        <h3>Crea tu primer hábito</h3>
+        <p>Empieza desde cero o elige una plantilla. Puedes editarla antes de guardar.</p>
+        <div class="actions" role="group" aria-label="Plantillas de hábitos">
+          <% for (const template of habitTemplates) { %>
+            <a class="button secondary" href="/habitos/nuevo?plantilla=<%= template.key %>"><%= template.title %> · <%= cadenceLabels[template.cadence] %></a>
+          <% } %>
+        </div>
+      <% } else { %>
+        <h3>No hay hábitos en esta semana</h3>
+        <p>Cuando crees un hábito, podrás registrar cómo te fue desde ese día.</p>
+      <% } %>
     </div>
   <% } %>
 
-  <div class="habit-grid">
+  <div class="habit-grid check-in-list">
     <% for (const habit of rows) { %>
       <article class="card habit" id="habito-<%= habit.id %>">
         <div class="habit-heading">
@@ -55,11 +60,6 @@
           </div>
           <a href="/habitos/<%= habit.id %>/editar" aria-label="Editar <%= habit.title %>">Editar</a>
         </div>
-        <%- include('partials/progress', {
-          progress: habit.progress,
-          progressLabel: `Progreso semanal: ${habit.title}`,
-          checkInStatus: habit.status ?? 'unlogged',
-        }) %>
         <% if (habit.activeOnDay) { %>
           <p class="status-line"><%= habit.cadence === 'weekly' ? 'Estado de la semana' : 'Estado del día' %>: <strong><%= habit.status ? statusLabels[habit.status] : 'Sin registro' %></strong></p>
           <form class="status-form" action="/habitos/<%= habit.id %>/registro" method="post" aria-label="Registrar <%= habit.title %>">
@@ -67,12 +67,36 @@
             <% for (const [value, label] of Object.entries(statusLabels)) { %>
               <button type="submit" name="status" value="<%= value %>" class="secondary<%= value === habit.status ? ' selected' : '' %>"><%= label %></button>
             <% } %>
+            <% if (habit.status && undoableHabits.has(habit.id)) { %>
+              <button type="submit" name="status" value="<%= habit.status %>" formaction="/habitos/<%= habit.id %>/registro/deshacer"
+                class="quiet" aria-label="Deshacer registro de <%= habit.title %>">Deshacer</button>
+            <% } %>
           </form>
         <% } else { %>
           <p class="status-line muted">Este hábito aún no existía en la fecha elegida.</p>
         <% } %>
+        <details class="habit-progress"<%= isToday ? '' : ' open' %>>
+          <summary>Progreso semanal · <%= habit.progress.percent %> %</summary>
+          <%- include('partials/progress', {
+            progress: habit.progress,
+            progressLabel: `Progreso semanal: ${habit.title}`,
+            checkInStatus: habit.status ?? 'unlogged',
+          }) %>
+        </details>
       </article>
     <% } %>
   </div>
 </section>
+
+<section class="card weekly dashboard-summary" aria-labelledby="weekly-title">
+  <div>
+    <p class="eyebrow">Vista semanal</p>
+    <h2 id="weekly-title">Tu progreso</h2>
+    <p>Del <%= weekStart %> al <%= weekEnd %>.</p>
+    <p class="muted">Un registro a medias vale la mitad. Los periodos futuros no cuentan.</p>
+    <a href="/mapa?anio=<%= day.slice(0, 4) %>">Ver mapa del año</a>
+  </div>
+  <%- include('partials/progress', { progress: total, progressLabel: 'Progreso total de la semana' }) %>
+</section>
+<img class="pixel-scene dashboard-camp" src="/assets/campamento.svg" width="480" height="216" alt="" loading="lazy">
 <%- include('partials/footer') %>

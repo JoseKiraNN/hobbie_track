@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
-import { createApp } from './app.ts';
+import { appName, createApp } from './app.ts';
 import { Store } from './store.ts';
 
 const port = Number(process.env.PORT ?? '3000');
@@ -27,9 +27,9 @@ if (filename !== ':memory:') mkdirSync(dirname(filename), { recursive: true });
 const store = new Store(filename);
 const adminUsername = process.env.ADMIN_USERNAME?.trim().toLowerCase();
 const app = createApp(store, { origin, timeZone, adminUsername });
-const server = app.listen(port, host, () => console.log(`Ritmo 2027: ${origin.origin}`));
+const server = app.listen(port, host, () => console.log(`${appName}: ${origin.origin}`));
 server.on('error', (error) => {
-  console.error('No se pudo iniciar Ritmo 2027:', error);
+  console.error(`No se pudo iniciar ${appName}:`, error);
   store.close();
   process.exitCode = 1;
 });

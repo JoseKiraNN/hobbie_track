@@ -1,9 +1,9 @@
 <%- include('partials/header') %>
 <div class="page-heading">
   <div>
-    <p class="eyebrow">Tu año en píxeles</p>
-    <h1>Mapa anual <span class="map-year"><%= year %></span></h1>
-    <p>De enero a diciembre, cada píxel cuenta un poco de tu historia.</p>
+    <p class="eyebrow">Tu calendario en píxeles</p>
+    <h1><%= title %> <span class="map-year"><%= periodLabel %></span></h1>
+    <p><%= month ? 'Ve los registros del mes en casillas más grandes.' : 'De enero a diciembre, cada píxel cuenta un poco de tu historia.' %></p>
   </div>
 </div>
 
@@ -12,11 +12,21 @@
     <div>
       <p class="eyebrow">Calendario de aventuras</p>
       <h2 id="map-title"><%= selectedHabit?.title ?? 'Todos tus hábitos' %></h2>
+      <a href="<%= todayHref %>">Ir a hoy</a>
     </div>
     <form class="map-filters" action="/mapa" method="get">
       <div class="stack map-year-field">
         <label for="map-year">Año</label>
         <input id="map-year" type="number" name="anio" value="<%= year %>" min="1000" max="9999" inputmode="numeric" required>
+      </div>
+      <div class="stack map-period-field">
+        <label for="map-month">Vista</label>
+        <select id="map-month" name="mes">
+          <option value="">Año completo</option>
+          <% for (const option of monthOptions) { %>
+            <option value="<%= option.value %>" <%= option.value === month?.value ? 'selected' : '' %>><%= option.label %></option>
+          <% } %>
+        </select>
       </div>
       <div class="stack map-habit-field">
         <label for="map-habit">Hábito</label>
@@ -30,10 +40,10 @@
       <button class="secondary" type="submit">Ver mapa</button>
     </form>
   </div>
-  <p id="map-hint" class="muted">Cada columna es una semana. La última fila reúne los hábitos semanales. Desliza el mapa si no cabe en tu pantalla.</p>
+  <p id="map-hint" class="muted">Cada columna es una semana. La última fila reúne los hábitos semanales.<%= month ? '' : ' Desliza el mapa si no cabe en tu pantalla.' %></p>
   <div class="map-scroll" role="region" aria-labelledby="map-title" aria-describedby="map-hint" tabindex="0">
-    <table class="map-grid" aria-label="Mapa de hábitos de <%= year %>">
-      <colgroup><col></colgroup>
+    <table class="map-grid<%= month ? ' map-grid-monthly' : '' %>" aria-label="Mapa de hábitos de <%= periodLabel %>">
+      <colgroup><col class="map-label-column"></colgroup>
       <% for (const month of months) { %><colgroup span="<%= month.span %>"></colgroup><% } %>
       <thead>
         <tr>
@@ -49,14 +59,14 @@
             <th scope="row" aria-label="<%= weekday %>"><%= weekday.slice(0, 2) %></th>
             <% for (const week of weeks) { %>
               <% const pixel = week.days[index]; %>
-              <%- include('partials/year-pixel', { pixel, isToday: pixel?.day === currentDay, habitAnchor }) %>
+              <%- include('partials/year-pixel', { pixel, isToday: pixel?.day === currentDay, habitAnchor, showDay: Boolean(month) }) %>
             <% } %>
           </tr>
         <% } %>
         <tr class="map-weekly-row">
-          <th scope="row">Semanal</th>
+          <th scope="row" aria-label="Semanal"><%= month ? 'Sem.' : 'Semanal' %></th>
           <% for (const week of weeks) { %>
-            <%- include('partials/year-pixel', { pixel: week.weekly, isToday: false, habitAnchor }) %>
+            <%- include('partials/year-pixel', { pixel: week.weekly, isToday: false, habitAnchor, showDay: false }) %>
           <% } %>
         </tr>
       </tbody>
@@ -70,17 +80,38 @@
   <p id="map-readout" class="muted">Selecciona un píxel activo para abrir su registro.</p>
 </section>
 
-<section class="card weekly year-summary" aria-labelledby="annual-progress">
+<section class="card weekly year-summary" aria-labelledby="map-progress">
   <div>
-    <p class="eyebrow">Resumen anual</p>
-    <h2 id="annual-progress">Progreso acumulado</h2>
+    <p class="eyebrow"><%= month ? 'Resumen mensual' : 'Resumen anual' %></p>
+    <h2 id="map-progress">Progreso acumulado</h2>
     <p class="muted">Cumplido vale 1 y a medias vale 0,5. No cuentan las fechas futuras ni las anteriores a la creación del hábito.</p>
   </div>
   <%- include('partials/progress', {
     progress: total,
-    progressLabel: 'Progreso anual',
-    emptyMessage: 'No hay periodos por registrar para esta vista del año.',
+    progressLabel: month ? 'Progreso mensual' : 'Progreso anual',
+    emptyMessage: 'No hay periodos por registrar para esta vista.',
   }) %>
+</section>
+
+<section class="card trend" aria-labelledby="trend-title">
+  <h2 id="trend-title">Últimas cuatro semanas</h2>
+  <p class="muted"><%= selectedHabit?.title ?? 'Todos tus hábitos' %> · Comparación hasta el último día transcurrido de la vista.</p>
+  <% if (trend.length) { %>
+    <ol class="trend-list">
+      <% for (const week of trend) { %>
+        <li>
+          <h3><%= week.label %></h3>
+          <%- include('partials/progress', {
+            progress: week.progress,
+            progressLabel: `Progreso ${week.label.toLowerCase()}`,
+            emptyMessage: 'Sin periodos por registrar.',
+          }) %>
+        </li>
+      <% } %>
+    </ol>
+  <% } else { %>
+    <p>Aún no hay semanas transcurridas para esta vista.</p>
+  <% } %>
 </section>
 
 <script src="/assets/year-map.js" defer></script>

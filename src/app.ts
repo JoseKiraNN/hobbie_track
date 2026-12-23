@@ -10,6 +10,7 @@ import {
   addDays, cadenceLabels, calendarDayIn, dateLabel, isCadence, isCalendarDay,
   isStatus, mondayOf, nextMonday, statusLabels, summarizeWeek,
 } from './tracking.ts';
+import type { Cadence } from './tracking.ts';
 import { buildYearMap, pixelLabels } from './year-map.ts';
 
 type AppRequest = Request<Request['params'], unknown, unknown>;
@@ -23,11 +24,23 @@ interface AppOptions {
   now?: () => Date;
 }
 
+export const appName = 'Día a Bit';
+
 const sessionAge = 7 * 24 * 60 * 60 * 1000;
 const usernamePattern = /^[a-z0-9][a-z0-9_]{2,23}$/;
 const passwordLength = { min: 6, max: 128 };
 const sessionPattern = /^[A-Za-z0-9_-]{43}$/;
 const invitePattern = /^[A-Za-z0-9_-]{24}$/;
+const habitTemplates: ReadonlyArray<{ key: string; title: string; cadence: Cadence }> = [
+  { key: 'leer', title: 'Leer 10 páginas', cadence: 'daily' },
+  { key: 'caminar', title: 'Caminar 20 minutos', cadence: 'daily' },
+  { key: 'planificar', title: 'Planificar mi semana', cadence: 'weekly' },
+];
+const monthLabels = new Intl.DateTimeFormat('es', { month: 'long', timeZone: 'UTC' });
+const monthOptions = Array.from({ length: 12 }, (_, index) => ({
+  value: String(index + 1).padStart(2, '0'),
+  label: monthLabels.format(Date.UTC(2000, index, 1)),
+}));
 
 function hasValidPasswordLength(password: string): boolean {
   return password.length >= passwordLength.min && password.length <= passwordLength.max;
@@ -43,6 +56,22 @@ function idParam(value: unknown): number | null {
   if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value)) return null;
   const id = Number(value);
   return Number.isSafeInteger(id) ? id : null;
+}
+
+function avatarFor(userId: number) {
+  const halfWidth = 6;
+  const cells = halfWidth * 9;
+  // An odd multiplier spreads sequential IDs across the grid without mapping two IDs to the same pattern.
+  const pattern = BigInt.asUintN(cells, BigInt(userId) * 0x9e3779b97f4a7c15n);
+  let pixels = '';
+  for (let i = 0; i < cells; i++) {
+    if ((pattern & (1n << BigInt(i))) === 0n) continue;
+    const x = i % halfWidth + 1;
+    const y = Math.floor(i / halfWidth) + 2;
+    pixels += `M${x} ${y}h1v1h-1z`;
+    if (x < halfWidth) pixels += `M${2 * halfWidth - x} ${y}h1v1h-1z`;
+  }
+  return { pixels, hue: Number(pattern % 360n) };
 }
 
 function withUser(handler: (req: AppRequest, res: AppResponse, user: User) => void) {
@@ -90,6 +119,7 @@ export function createApp(store: Store, options: AppOptions) {
   const appDay = calendarDayIn(options.timeZone);
   const today = () => appDay(now());
   const secure = options.origin.protocol === 'https:';
+  // Keep the legacy cookie name so existing sessions still work.
   const cookieName = secure ? '__Host-ritmo' : 'ritmo';
   const cookieOptions = { httpOnly: true, secure, sameSite: 'lax', path: '/' } as const;
 
@@ -106,8 +136,12 @@ export function createApp(store: Store, options: AppOptions) {
     res.redirect(303, '/');
   }
 
-  function weekFor(userId: number, through: string, selectedDay = through) {
-    return summarizeWeek(store.habitsThrough(userId, through), store.checkInsThrough(userId, through), through, selectedDay);
+  function weekFor(userId: number, through: string, selectedDay = through, habitId: number | null = null) {
+    const habits = store.habitsThrough(userId, through);
+    return summarizeWeek(
+      habitId === null ? habits : habits.filter((habit) => habit.id === habitId),
+      store.checkInsThrough(userId, through), through, selectedDay,
+    );
   }
 
   function saveHabit(res: AppResponse, userId: number, body: unknown, day: string, id: number | null): void {
@@ -129,6 +163,7 @@ export function createApp(store: Store, options: AppOptions) {
   app.disable('x-powered-by');
   app.set('view engine', 'ejs');
   app.set('views', resolve(import.meta.dirname, '..', 'views'));
+  app.locals.appName = appName;
   app.locals.user = null;
   app.locals.adminUsername = options.adminUsername ?? null;
   app.locals.cadenceLabels = cadenceLabels;
@@ -231,14 +266,22 @@ export function createApp(store: Store, options: AppOptions) {
     const weekStart = mondayOf(day);
     const weekEnd = addDays(weekStart, 6);
     const through = weekEnd < currentDay ? weekEnd : currentDay;
+    const { rows, total } = weekFor(user.id, through, day);
+    const isToday = day === currentDay;
     res.render('dashboard', {
       title: 'Mi panel',
+      avatar: avatarFor(user.id),
       day,
       currentDay,
+      isToday,
       selectedDate: dateLabel(day),
       weekStart: dateLabel(weekStart),
       weekEnd: dateLabel(weekEnd),
-      ...weekFor(user.id, through, day),
+      rows: isToday ? rows.toSorted((a, b) => Number(a.status !== undefined) - Number(b.status !== undefined)) : rows,
+      pending: rows.filter((habit) => habit.activeOnDay && habit.status === undefined).length,
+      total,
+      undoableHabits: store.undoableHabitsOn(user.id, day),
+      habitTemplates,
     });
   }));
 
@@ -249,6 +292,12 @@ export function createApp(store: Store, options: AppOptions) {
       problem(res, 400, 'Elige un año de cuatro cifras.', '/mapa');
       return;
     }
+    const requestedMonth = req.query.mes ?? '';
+    if (typeof requestedMonth !== 'string' || (requestedMonth !== '' && !/^(?:0?[1-9]|1[0-2])$/.test(requestedMonth))) {
+      problem(res, 400, 'Elige un mes válido o el año completo.', '/mapa');
+      return;
+    }
+    const month = monthOptions[Number(requestedMonth) - 1];
     const requestedHabit = req.query.habito;
     const habitId = idParam(requestedHabit);
     if (requestedHabit !== undefined && requestedHabit !== '' && habitId === null) {
@@ -262,22 +311,41 @@ export function createApp(store: Store, options: AppOptions) {
       return;
     }
 
-    const start = `${year}-01-01`;
-    const end = `${year}-12-31`;
+    const start = `${year}-${month?.value ?? '01'}-01`;
+    const nextMonth = month && monthOptions[Number(month.value)];
+    const end = nextMonth ? addDays(`${year}-${nextMonth.value}-01`, -1) : `${year}-12-31`;
     const through = end < currentDay ? end : currentDay;
     const schedules = through < start ? [] : store.schedulesBetween(user.id, start, through);
     const checkIns = through < start ? [] : store.checkInsBetween(user.id, mondayOf(start), through);
+    const todayParams = new URLSearchParams({ anio: currentDay.slice(0, 4), mes: currentDay.slice(5, 7) });
+    if (habitId !== null) todayParams.set('habito', String(habitId));
+    const trend = through < start ? [] : Array.from({ length: 4 }, (_, index) => {
+      const from = addDays(mondayOf(through), (index - 3) * 7);
+      const to = index === 3 ? through : addDays(from, 6);
+      return {
+        label: `Del ${dateLabel(from)} al ${dateLabel(to)}`,
+        progress: weekFor(user.id, to, to, habitId).total,
+      };
+    });
     res.render('year-map', {
-      title: 'Mapa anual',
-      year, habits, selectedHabit, currentDay, pixelLabels,
+      title: month ? 'Mapa mensual' : 'Mapa anual',
+      periodLabel: month ? `${month.label} de ${year}` : year,
+      todayHref: `/mapa?${todayParams}#hoy-mapa`,
+      year, month, monthOptions, habits, selectedHabit, currentDay, pixelLabels, trend,
       ...buildYearMap(start, end, currentDay,
         selectedHabit ? schedules.filter((schedule) => schedule.id === selectedHabit.id) : schedules,
         checkIns),
     });
   }));
 
-  app.get('/habitos/nuevo', withUser((_req, res) => {
-    habitPage(res, { id: null, title: '', cadence: 'daily' }, today());
+  app.get('/habitos/nuevo', withUser((req, res) => {
+    const key = req.query.plantilla;
+    const template = habitTemplates.find((option) => option.key === key);
+    if (key !== undefined && !template) {
+      problem(res, 400, 'No encontramos esa plantilla.', '/habitos/nuevo');
+      return;
+    }
+    habitPage(res, { id: null, title: template?.title ?? '', cadence: template?.cadence ?? 'daily' }, today());
   }));
 
   app.post('/habitos', withUser((req, res, user) => {
@@ -320,6 +388,27 @@ export function createApp(store: Store, options: AppOptions) {
       return;
     }
     res.redirect(303, `/?fecha=${day}#habito-${id}`);
+  }));
+
+  app.post('/habitos/:id/registro/deshacer', withUser((req, res, user) => {
+    const id = idParam(req.params.id);
+    const day = field(req.body, 'day');
+    const status = field(req.body, 'status');
+    if (!isCalendarDay(day) || day > today() || !isStatus(status)) {
+      problem(res, 400, 'Elige una fecha y un estado válidos para deshacer el registro.');
+      return;
+    }
+    const result = id === null ? 'not-found' : store.undoCheckIn(user.id, id, day, status);
+    if (result === 'not-found') {
+      problem(res, 404, 'No encontramos ese hábito para la fecha elegida.');
+      return;
+    }
+    const back = `/?fecha=${day}#habito-${id}`;
+    if (result === 'unavailable') {
+      problem(res, 409, 'El registro cambió o ya no se puede deshacer.', back);
+      return;
+    }
+    res.redirect(303, back);
   }));
 
   app.get('/grupo', withUser((_req, res, user) => {

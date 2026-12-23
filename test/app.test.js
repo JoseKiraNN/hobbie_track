@@ -103,6 +103,73 @@ test('only the configured admin account can see the account list, without creden
   await expectStatus(await member.get('/admin'), 404);
 });
 
+test('shows distinct pixel avatars and keeps the same avatar after signing in again', async (t) => {
+  const { origin } = await startApp(t);
+  const first = browser(origin);
+  const second = browser(origin);
+  await register(first, 'ana');
+  await register(second, 'alma');
+
+  async function avatarOnDashboard(client) {
+    const html = await page(client, '/');
+    const avatar = /<svg class="account-avatar"[^>]*>\s*<path d="(M[^"]+)"[^>]*\/>\s*<\/svg>/.exec(html);
+    assert.ok(avatar, 'Expected a pixel avatar in the dashboard');
+    return avatar;
+  }
+
+  const initialAvatar = await avatarOnDashboard(first);
+  const otherAvatar = await avatarOnDashboard(second);
+  assert.notEqual(initialAvatar[1], otherAvatar[1]);
+
+  await expectStatus(await first.post('/salir', {}), 303);
+  await expectStatus(await first.post('/entrar', { username: 'ana', password: testPassword }), 303);
+  assert.equal((await avatarOnDashboard(first))[0], initialAvatar[0]);
+});
+
+test('offers editable templates before the first habit and puts pending check-ins first on Hoy', async (t) => {
+  const { origin } = await startApp(t);
+  const client = browser(origin);
+  await register(client, 'ana');
+
+  assert.match(await page(client, '/'), /href="\/habitos\/nuevo\?plantilla=planificar"/);
+  const draft = await page(client, '/habitos/nuevo?plantilla=planificar');
+  assert.match(draft, /<input id="habit-title"[^>]*value="Planificar mi semana"/);
+  assert.match(draft, /<option value="weekly" selected>Semanal<\/option>/);
+  assert.doesNotMatch(await page(client, '/'), /id="habito-\d+"/);
+
+  const logged = await createHabit(client, 'Leer', 'daily');
+  const pending = await createHabit(client, 'Nadar', 'weekly');
+  await record(client, logged, '2027-01-06', 'done');
+  const dashboard = await page(client, '/');
+  assert.match(dashboard, /<h2 id="habits-title">Hoy<\/h2>/);
+  assert.match(dashboard, /1 hábito pendiente/);
+  assert.match(dashboard, new RegExp(`id="habito-${pending}".*id="habito-${logged}".*aria-labelledby="weekly-title"`, 's'));
+  assert.doesNotMatch(dashboard, /href="\/habitos\/nuevo\?plantilla=/);
+});
+
+test('undoes a check-in once, restoring the prior weekly status or removing a first entry', async (t) => {
+  const { origin, advanceTo } = await startApp(t);
+  const client = browser(origin);
+  await register(client, 'ana');
+  const weekly = await createHabit(client, 'Nadar', 'weekly');
+  await record(client, weekly, '2027-01-06', 'partial');
+  advanceTo('2027-01-08');
+  await record(client, weekly, '2027-01-07', 'done');
+  await record(client, weekly, '2027-01-08', 'done');
+
+  assert.match(await page(client, '/'), new RegExp(`formaction="/habitos/${weekly}/registro/deshacer"`));
+  const undoWeek = `/habitos/${weekly}/registro/deshacer`;
+  await expectStatus(await client.post(undoWeek, { day: '2027-01-07', status: 'partial' }), 409);
+  await expectStatus(await client.post(undoWeek, { day: '2027-01-07', status: 'done' }), 303);
+  assert.match(await page(client, '/?fecha=2027-01-06'), /Estado de la semana: <strong>A medias<\/strong>/);
+  await expectStatus(await client.post(undoWeek, { day: '2027-01-08', status: 'partial' }), 409);
+
+  const daily = await createHabit(client, 'Leer', 'daily');
+  await record(client, daily, '2027-01-08', 'done');
+  await expectStatus(await client.post(`/habitos/${daily}/registro/deshacer`, { day: '2027-01-08', status: 'done' }), 303);
+  assert.match(await page(client, '/'), /Estado del día: <strong>Sin registro<\/strong>/);
+});
+
 test('records daily and weekly habits and preserves past weeks when the cadence changes', async (t) => {
   const { origin, advanceTo } = await startApp(t);
   const client = browser(origin);
@@ -179,6 +246,48 @@ test('renders the whole year, filters habits, and links weekly pixels to a date 
   await expectStatus(await client.get('/mapa?anio=20270'), 400);
 });
 
+test('jumps to today in the monthly map without losing the habit filter', async (t) => {
+  const { origin, advanceTo } = await startApp(t);
+  const client = browser(origin);
+  advanceTo('2028-02-24');
+  await register(client, 'ana');
+  const daily = await createHabit(client, 'Leer', 'daily');
+  advanceTo('2028-02-29');
+  await record(client, daily, '2028-02-29', 'done');
+
+  const annual = await page(client, `/mapa?anio=2027&habito=${daily}`);
+  assert.match(annual, new RegExp(`href="/mapa\\?anio=2028&amp;mes=02&amp;habito=${daily}#hoy-mapa">Ir a hoy`));
+  const monthly = await page(client, `/mapa?anio=2028&mes=02&habito=${daily}`);
+  assert.match(monthly, /Mapa mensual <span class="map-year">febrero de 2028<\/span>/);
+  assert.match(monthly, /<h2 id="map-title">Leer<\/h2>/);
+  assert.equal(monthly.match(/class="map-day-number"/g)?.length, 29);
+  assert.match(monthly, new RegExp(`href="/\\?fecha=2028-02-29#habito-${daily}"[^>]+id="hoy-mapa" aria-current="date"`));
+  assert.match(monthly, /<progress value="17" max="100" aria-label="Progreso mensual"/);
+  assert.match(await page(client, '/mapa?anio=2028&mes=03'), /Aún no hay semanas transcurridas/);
+  await expectStatus(await client.get('/mapa?anio=2028&mes=13'), 400);
+});
+
+test('compares four weeks for the selected habit using its historical frequency and elapsed days', async (t) => {
+  const { origin, advanceTo } = await startApp(t);
+  const client = browser(origin);
+  advanceTo('2026-12-29');
+  await register(client, 'ana');
+  const selected = await createHabit(client, 'Leer', 'weekly');
+  await createHabit(client, 'Caminar', 'daily');
+  await record(client, selected, '2026-12-29', 'done');
+  await expectStatus(await client.post(`/habitos/${selected}/editar`, { title: 'Leer', cadence: 'daily' }), 303);
+
+  advanceTo('2027-01-06');
+  await expectStatus(await client.post('/entrar', { username: 'ana', password: testPassword }), 303);
+  await record(client, selected, '2027-01-04', 'done');
+  await record(client, selected, '2027-01-05', 'partial');
+  const monthly = await page(client, `/mapa?anio=2027&mes=01&habito=${selected}`);
+  assert.equal(monthly.match(/<h3>Del /g)?.length, 4);
+  assert.equal(monthly.match(/Sin periodos por registrar\./g)?.length, 2);
+  assert.match(monthly, /<progress value="100" max="100" aria-label="Progreso del 28 de diciembre de 2026 al 3 de enero de 2027"/);
+  assert.match(monthly, /<progress value="50" max="100" aria-label="Progreso del 4 de enero de 2027 al 6 de enero de 2027"/);
+});
+
 test('only shares opt-in summaries inside the invited group and never shows private habit details', async (t) => {
   const { origin } = await startApp(t);
   const owner = browser(origin);
@@ -201,6 +310,7 @@ test('only shares opt-in summaries inside the invited group and never shows priv
   await expectStatus(await owner.get(`/habitos/${habit}/editar`), 404);
   await expectStatus(await owner.post(`/habitos/${habit}/editar`, { title: 'Otro', cadence: 'daily' }), 404);
   await expectStatus(await owner.post(`/habitos/${habit}/registro`, { day: '2027-01-06', status: 'done' }), 404);
+  await expectStatus(await owner.post(`/habitos/${habit}/registro/deshacer`, { day: '2027-01-06', status: 'partial' }), 404);
 
   await expectStatus(await friend.post('/grupo/compartir', { sharing: 'yes' }), 303);
   const shared = await page(owner, '/grupo');

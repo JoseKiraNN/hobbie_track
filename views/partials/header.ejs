@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title><%= title %> | Ritmo 2027</title>
+  <title><%= title %> | <%= appName %></title>
   <link rel="stylesheet" href="/assets/app.css">
 </head>
 <body>
@@ -13,15 +13,15 @@
       <a class="brand" href="/">
         <span class="brand-mark" aria-hidden="true">
           <svg width="20" height="20" viewBox="0 0 12 12" shape-rendering="crispEdges" focusable="false">
-            <path fill="currentColor" fill-rule="evenodd" d="M2 1h7v1h1v4H9v1H7v1h1v1h1v2H7V9H6V8H4v3H2zm2 2v3h4V3z"/>
+            <path fill="currentColor" fill-rule="evenodd" d="M2 1h6v1h1v1h1v6H9v1H8v1H2zm2 2v6h3V8h1V4H7V3z"/>
           </svg>
         </span>
-        Ritmo <span class="brand-year">2027</span>
+        <%= appName %>
       </a>
       <% if (user) { %>
         <nav aria-label="Principal">
           <a href="/" <%= title === 'Mi panel' ? 'aria-current=page' : '' %>>Mi panel</a>
-          <a href="/mapa" <%= title === 'Mapa anual' ? 'aria-current=page' : '' %>>Mapa anual</a>
+          <a href="/mapa" <%= title === 'Mapa anual' || title === 'Mapa mensual' ? 'aria-current=page' : '' %>>Mapa anual</a>
           <a href="/grupo" <%= title === 'Mi grupo' ? 'aria-current=page' : '' %>>Mi grupo</a>
           <% if (user.username === adminUsername) { %>
             <a href="/admin" <%= title === 'Cuentas' ? 'aria-current=page' : '' %>>Cuentas</a>
