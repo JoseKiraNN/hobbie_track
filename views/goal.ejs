@@ -1,0 +1,73 @@
+<%- include('partials/header') %>
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">Meta anual · <%= goal.year %></p>
+    <h1><%= goal.title %></h1>
+    <a href="/metas?anio=<%= goal.year %>">Volver a las metas de <%= goal.year %></a>
+  </div>
+  <a class="button secondary" href="/metas/<%= goal.id %>/editar">Editar meta</a>
+</div>
+
+<div class="habit-grid">
+  <section class="card" aria-labelledby="goal-progress">
+    <h2 id="goal-progress">Progreso de la meta</h2>
+    <%- include('partials/goal-progress', { goal }) %>
+    <% if (error) { %><p class="notice-error" role="alert"><%= error %></p><% } %>
+    <form class="stack" action="/metas/<%= goal.id %>/progreso" method="post">
+      <label for="goal-amount">Total conseguido (<%= goal.unit %>)</label>
+      <input id="goal-amount" name="amount" type="number" min="0" max="<%= maxGoalAmount %>" step="1"
+        value="<%= goal.amount %>" aria-describedby="goal-amount-hint" required>
+      <small id="goal-amount-hint">Escribe el total que llevas, no solo lo que quieres añadir.</small>
+      <button type="submit">Guardar avance</button>
+    </form>
+  </section>
+  <section class="card" aria-labelledby="goal-stages">
+    <h2 id="goal-stages">Hitos</h2>
+    <% if (milestones.length) { %>
+      <ol class="milestone-list">
+        <% for (const threshold of milestones) { %>
+          <li data-reached="<%= goal.amount >= threshold %>">
+            <strong><%= threshold %> <%= goal.unit %></strong>
+            <span><%= goal.amount >= threshold ? 'Alcanzado' : 'Pendiente' %></span>
+          </li>
+        <% } %>
+      </ol>
+    <% } else { %>
+      <p>Puedes añadir hitos intermedios al editar tu meta.</p>
+    <% } %>
+  </section>
+</div>
+
+<section class="card habit-management" id="habitos-relacionados" aria-labelledby="related-title">
+  <h2 id="related-title">Hábitos relacionados</h2>
+  <p>Son rutinas que te ayudan a alcanzar la meta. Registrar esos hábitos no cambia el total de esta meta.</p>
+  <% if (related.length) { %>
+    <ul class="related-habits">
+      <% for (const habit of related) { %>
+        <li>
+          <a href="/habitos/<%= habit.id %>/editar"><%= habit.title %></a>
+          <form action="/metas/<%= goal.id %>/habitos/<%= habit.id %>/quitar" method="post">
+            <button type="submit" class="quiet" aria-label="Quitar <%= habit.title %> de la meta">Quitar</button>
+          </form>
+        </li>
+      <% } %>
+    </ul>
+  <% } else { %>
+    <p class="muted">No has vinculado ningún hábito.</p>
+  <% } %>
+  <% if (available.length) { %>
+    <form class="date-filter" action="/metas/<%= goal.id %>/habitos" method="post">
+      <div class="stack">
+        <label for="related-habit">Hábito para vincular</label>
+        <select id="related-habit" name="habitId" required>
+          <option value="">Selecciona un hábito</option>
+          <% for (const habit of available) { %><option value="<%= habit.id %>"><%= habit.title %></option><% } %>
+        </select>
+      </div>
+      <button class="secondary" type="submit">Vincular hábito</button>
+    </form>
+  <% } else if (!related.length) { %>
+    <a href="/habitos/nuevo">Crear un hábito</a>
+  <% } %>
+</section>
+<%- include('partials/footer') %>

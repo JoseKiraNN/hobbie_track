@@ -4,12 +4,20 @@ export const statusLabels = {
   partial: 'A medias',
   missed: 'No cumplido',
 } as const;
+export const activityLabels = { active: 'Activo', paused: 'En pausa', archived: 'Archivado' } as const;
+export const weekdays = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'] as const;
+export const allWeekdays = (1 << weekdays.length) - 1;
 
 export type Cadence = keyof typeof cadenceLabels;
 export type Status = keyof typeof statusLabels;
+export type Activity = keyof typeof activityLabels;
 
 export function isCadence(value: string): value is Cadence {
   return Object.hasOwn(cadenceLabels, value);
+}
+
+export function isActivity(value: string): value is Activity {
+  return Object.hasOwn(activityLabels, value);
 }
 
 export function isStatus(value: string): value is Status {
@@ -74,15 +82,26 @@ export function periodStart(cadence: Cadence, day: string): string {
   return cadence === 'weekly' ? mondayOf(day) : day;
 }
 
-export interface Habit {
+export interface HabitPlan {
+  cadence: Cadence;
+  dayMask: number;
+  weeklyTarget: number | null;
+}
+
+export interface Habit extends HabitPlan {
   id: number;
   title: string;
   startsOn: string;
-  cadence: Cadence;
 }
 
 export interface HabitSchedule extends Habit {
   weekStart: string;
+}
+
+export interface ActivityChange {
+  habitId: number;
+  startsOn: string;
+  state: Activity;
 }
 
 export interface CheckIn {
@@ -96,10 +115,13 @@ export interface Counts {
   partial: number;
   missed: number;
   unlogged: number;
+  pending: number;
 }
 
+type TrackedState = keyof Counts;
+
 export function emptyCounts(): Counts {
-  return { done: 0, partial: 0, missed: 0, unlogged: 0 };
+  return { done: 0, partial: 0, missed: 0, unlogged: 0, pending: 0 };
 }
 
 export function progress(counts: Counts) {
@@ -113,31 +135,89 @@ export function checkInLookup(checkIns: readonly CheckIn[]) {
   return (habitId: number, day: string) => statuses.get(`${habitId}:${day}`);
 }
 
-export function* periodStarts(cadence: Cadence, from: string, through: string) {
-  if (from > through) return;
-  const last = periodStart(cadence, through);
-  const step = cadence === 'weekly' ? 7 : 1;
-  for (let day = periodStart(cadence, from); ; day = addDays(day, step)) {
-    yield day;
-    if (day === last) return;
+export function activityLookup(changes: readonly ActivityChange[]) {
+  const byHabit = new Map<number, ActivityChange[]>();
+  for (const change of changes.toSorted((a, b) => b.startsOn.localeCompare(a.startsOn))) {
+    const entries = byHabit.get(change.habitId);
+    if (entries) entries.push(change);
+    else byHabit.set(change.habitId, [change]);
   }
+  return (habitId: number, day: string): Activity =>
+    byHabit.get(habitId)?.find((entry) => entry.startsOn <= day)?.state ?? 'active';
 }
 
-export function summarizeWeek(habits: readonly Habit[], checkIns: readonly CheckIn[], through: string, selectedDay: string) {
+export function isScheduledOn(habit: Habit, day: string): boolean {
+  return day >= habit.startsOn && (habit.cadence === 'weekly' || (habit.dayMask & (1 << weekdayIndex(day))) !== 0);
+}
+
+export function habitLabel(habit: HabitPlan): string {
+  if (habit.weeklyTarget !== null) return habit.weeklyTarget === 1 ? '1 vez por semana' : `${habit.weeklyTarget} veces por semana`;
+  return habit.dayMask === allWeekdays ? cadenceLabels[habit.cadence] : 'Días concretos';
+}
+
+export function trackHabitWeek(
+  habit: Habit, through: string, today: string,
+  statusFor: ReturnType<typeof checkInLookup>, activityFor: ReturnType<typeof activityLookup>,
+) {
   const monday = mondayOf(through);
+  const sunday = addDays(monday, 6);
+  const weeklyStatus = habit.cadence === 'weekly' ? statusFor(habit.id, monday) : undefined;
+  const days: Array<{ day: string; status: Status | undefined }> = [];
+  for (let day = monday < habit.startsOn ? habit.startsOn : monday; day <= through; day = addDays(day, 1)) {
+    if (!isScheduledOn(habit, day)) continue;
+    const status = habit.cadence === 'weekly' ? weeklyStatus : statusFor(habit.id, day);
+    if (status || activityFor(habit.id, day) === 'active') days.push({ day, status });
+  }
+
+  const closed = through === sunday && today > sunday;
+  let weeklyState: TrackedState | null = null;
+  let completedDays = 0;
+  if (habit.cadence === 'weekly' && days.length) {
+    weeklyState = weeklyStatus ?? (closed ? 'unlogged' : 'pending');
+  } else if (habit.weeklyTarget !== null && days.length) {
+    completedDays = days.filter((entry) => entry.status === 'done').length;
+    if (completedDays >= habit.weeklyTarget) weeklyState = 'done';
+    else if (!closed) weeklyState = 'pending';
+    else if (days.length >= habit.weeklyTarget) weeklyState = days.some((entry) => entry.status) ? 'missed' : 'unlogged';
+  }
+  return { days, weeklyState, completedDays };
+}
+
+export function summarizeWeek(
+  habits: readonly Habit[], checkIns: readonly CheckIn[], through: string, selectedDay: string,
+  today = through, changes: readonly ActivityChange[] = [],
+) {
   const statusFor = checkInLookup(checkIns);
+  const activityFor = activityLookup(changes);
   const total = emptyCounts();
   const rows = habits.filter((habit) => habit.startsOn <= through).map((habit) => {
+    const tracked = trackHabitWeek(habit, through, today, statusFor, activityFor);
     const counts = emptyCounts();
-    const firstDay = habit.startsOn > monday ? habit.startsOn : monday;
-    for (const day of periodStarts(habit.cadence, firstDay, through)) {
-      const status = statusFor(habit.id, day) ?? 'unlogged';
-      counts[status]++;
-      total[status]++;
+    if (tracked.weeklyState) {
+      counts[tracked.weeklyState]++;
+      total[tracked.weeklyState]++;
+    } else if (habit.cadence === 'daily' && habit.weeklyTarget === null) {
+      for (const entry of tracked.days) {
+        const state = entry.status ?? 'unlogged';
+        counts[state]++;
+        total[state]++;
+      }
     }
-    const activeOnDay = selectedDay >= habit.startsOn;
-    const status = activeOnDay ? statusFor(habit.id, periodStart(habit.cadence, selectedDay)) : undefined;
-    return { ...habit, activeOnDay, status, progress: progress(counts) };
+    const activity = activityFor(habit.id, selectedDay);
+    const scheduledOnDay = isScheduledOn(habit, selectedDay) && activity === 'active';
+    const selected = tracked.days.find((entry) => entry.day === selectedDay);
+    return {
+      ...habit,
+      activity,
+      activeOnDay: selected !== undefined,
+      scheduledOnDay,
+      hasTrackedDays: tracked.days.length > 0,
+      status: selected?.status,
+      pendingOnDay: scheduledOnDay && selected?.status === undefined && tracked.weeklyState !== 'done',
+      weeklyState: tracked.weeklyState,
+      completedDays: tracked.completedDays,
+      progress: progress(counts),
+    };
   });
   return { rows, total: progress(total) };
 }

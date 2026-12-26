@@ -1,11 +1,25 @@
 import { DatabaseSync } from 'node:sqlite';
 import type { SQLOutputValue } from 'node:sqlite';
-import { isCadence, isStatus, mondayOf, nextMonday, periodStart } from './tracking.ts';
-import type { Cadence, CheckIn, Habit, HabitSchedule, Status } from './tracking.ts';
+import { allWeekdays, isActivity, isCadence, isScheduledOn, isStatus, mondayOf, nextMonday, periodStart } from './tracking.ts';
+import type { Activity, ActivityChange, CheckIn, Habit, HabitPlan, HabitSchedule, Status } from './tracking.ts';
 
 export interface User {
   id: number;
   username: string;
+}
+
+export const maxGoalAmount = 999_999_999;
+
+export interface GoalPlan {
+  year: number;
+  title: string;
+  unit: string;
+  target: number;
+}
+
+export interface Goal extends GoalPlan {
+  id: number;
+  amount: number;
 }
 
 const schema = `
@@ -54,6 +68,39 @@ const schema = `
     FOREIGN KEY (habit_id, period_start) REFERENCES check_ins(habit_id, period_start) ON DELETE CASCADE
   ) STRICT;
 
+  CREATE TABLE IF NOT EXISTS habit_activity (
+    habit_id INTEGER NOT NULL REFERENCES habits(id) ON DELETE CASCADE,
+    starts_on TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('active', 'paused', 'archived')),
+    PRIMARY KEY (habit_id, starts_on)
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS goals (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    year INTEGER NOT NULL CHECK (year BETWEEN 1000 AND 9999),
+    title TEXT NOT NULL,
+    unit TEXT NOT NULL,
+    target INTEGER NOT NULL CHECK (target BETWEEN 1 AND ${maxGoalAmount}),
+    amount INTEGER NOT NULL DEFAULT 0 CHECK (amount BETWEEN 0 AND ${maxGoalAmount})
+  ) STRICT;
+
+  CREATE INDEX IF NOT EXISTS goals_owner_year ON goals(user_id, year);
+
+  CREATE TABLE IF NOT EXISTS goal_milestones (
+    goal_id INTEGER NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+    threshold INTEGER NOT NULL CHECK (threshold > 0),
+    PRIMARY KEY (goal_id, threshold)
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS goal_habits (
+    goal_id INTEGER NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+    habit_id INTEGER NOT NULL REFERENCES habits(id) ON DELETE CASCADE,
+    PRIMARY KEY (goal_id, habit_id)
+  ) STRICT;
+
+  CREATE INDEX IF NOT EXISTS goal_habits_by_habit ON goal_habits(habit_id);
+
   CREATE TABLE IF NOT EXISTS friend_groups (
     id INTEGER PRIMARY KEY,
     owner_id INTEGER NOT NULL REFERENCES users(id),
@@ -70,8 +117,11 @@ const schema = `
   CREATE INDEX IF NOT EXISTS members_by_group ON group_members(group_id, sharing);
 `;
 
+const habitColumns = 'h.id, h.title, h.starts_on, s.cadence, s.day_mask, s.weekly_target';
+const goalColumns = 'id, year, title, unit, target, amount';
+
 const scheduledHabits = `
-  SELECT h.id, h.title, h.starts_on, s.cadence
+  SELECT ${habitColumns}
   FROM habits h
   JOIN habit_schedules s ON s.habit_id = h.id AND s.week_start = (
     SELECT MAX(week_start) FROM habit_schedules WHERE habit_id = h.id AND week_start <= ?
@@ -100,7 +150,24 @@ function user(row: Row): User {
 function habit(row: Row): Habit {
   const cadence = text(row, 'cadence');
   if (!isCadence(cadence)) throw new Error('Invalid stored habit cadence');
-  return { id: integer(row, 'id'), title: text(row, 'title'), startsOn: text(row, 'starts_on'), cadence };
+  return {
+    id: integer(row, 'id'), title: text(row, 'title'), startsOn: text(row, 'starts_on'), cadence,
+    dayMask: integer(row, 'day_mask'),
+    weeklyTarget: row.weekly_target === null ? null : integer(row, 'weekly_target'),
+  };
+}
+
+function activity(row: Row): Activity {
+  const state = text(row, 'state');
+  if (!isActivity(state)) throw new Error('Invalid stored habit activity');
+  return state;
+}
+
+function goal(row: Row): Goal {
+  return {
+    id: integer(row, 'id'), year: integer(row, 'year'), title: text(row, 'title'), unit: text(row, 'unit'),
+    target: integer(row, 'target'), amount: integer(row, 'amount'),
+  };
 }
 
 function checkIn(row: Row): CheckIn {
@@ -116,7 +183,20 @@ export class Store {
     this.#db = new DatabaseSync(filename, { enableForeignKeyConstraints: true, timeout: 3000 });
     try {
       this.#db.exec('PRAGMA journal_mode = WAL');
-      this.#transaction(() => this.#db.exec(schema));
+      this.#transaction(() => {
+        this.#db.exec(schema);
+        const version = this.#db.prepare('PRAGMA user_version').get();
+        if (!version) throw new Error('Missing database version');
+        if (integer(version, 'user_version') === 0) {
+          this.#db.exec(`
+            ALTER TABLE habit_schedules ADD COLUMN day_mask INTEGER NOT NULL DEFAULT ${allWeekdays}
+              CHECK (day_mask BETWEEN 1 AND ${allWeekdays});
+            ALTER TABLE habit_schedules ADD COLUMN weekly_target INTEGER
+              CHECK (weekly_target IS NULL OR (cadence = 'daily' AND day_mask = ${allWeekdays} AND weekly_target BETWEEN 1 AND 7));
+            PRAGMA user_version = 1;
+          `);
+        }
+      });
     } catch (error) {
       this.#db.close();
       throw error;
@@ -175,13 +255,13 @@ export class Store {
     this.#db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hash);
   }
 
-  createHabit(userId: number, title: string, cadence: Cadence, today: string): number {
+  createHabit(userId: number, title: string, plan: HabitPlan, today: string): number {
     return this.#transaction(() => {
       const row = this.#db.prepare('INSERT INTO habits (user_id, title, starts_on) VALUES (?, ?, ?) RETURNING id')
         .get(userId, title, today);
       if (!row) throw new Error('Habit insert did not return an id');
       const id = integer(row, 'id');
-      this.#setSchedule(id, mondayOf(today), cadence);
+      this.#setSchedule(id, mondayOf(today), plan);
       return id;
     });
   }
@@ -193,7 +273,7 @@ export class Store {
   schedulesBetween(userId: number, from: string, through: string): HabitSchedule[] {
     const firstWeek = mondayOf(from);
     return this.#db.prepare(`
-      SELECT h.id, h.title, h.starts_on, s.week_start, s.cadence
+      SELECT ${habitColumns}, s.week_start
       FROM habits h JOIN habit_schedules s ON s.habit_id = h.id
       WHERE h.user_id = ? AND h.starts_on <= ? AND s.week_start <= ?
         AND (s.week_start >= ? OR s.week_start = (
@@ -208,35 +288,69 @@ export class Store {
     return row && habit(row);
   }
 
-  updateHabit(userId: number, habitId: number, title: string, cadence: Cadence, today: string): boolean {
+  updateHabit(userId: number, habitId: number, title: string, plan: HabitPlan, today: string): boolean {
     return this.#transaction(() => {
       const current = this.habitOnDay(userId, habitId, today);
       if (!current) return false;
       this.#db.prepare('UPDATE habits SET title = ? WHERE id = ? AND user_id = ?').run(title, habitId, userId);
       const effective = nextMonday(today);
-      if (cadence === current.cadence) {
+      if (plan.cadence === current.cadence && plan.dayMask === current.dayMask && plan.weeklyTarget === current.weeklyTarget) {
         this.#db.prepare('DELETE FROM habit_schedules WHERE habit_id = ? AND week_start = ?').run(habitId, effective);
       } else {
-        this.#setSchedule(habitId, effective, cadence);
+        this.#setSchedule(habitId, effective, plan);
       }
       return true;
     });
   }
 
-  #setSchedule(habitId: number, effective: string, cadence: Cadence): void {
+  #setSchedule(habitId: number, effective: string, plan: HabitPlan): void {
     this.#db.prepare(`
-      INSERT INTO habit_schedules (habit_id, week_start, cadence) VALUES (?, ?, ?)
-      ON CONFLICT (habit_id, week_start) DO UPDATE SET cadence = excluded.cadence
-    `).run(habitId, effective, cadence);
+      INSERT INTO habit_schedules (habit_id, week_start, cadence, day_mask, weekly_target) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (habit_id, week_start) DO UPDATE SET cadence = excluded.cadence,
+        day_mask = excluded.day_mask, weekly_target = excluded.weekly_target
+    `).run(habitId, effective, plan.cadence, plan.dayMask, plan.weeklyTarget);
+  }
+
+  activitiesBetween(userId: number, from: string, through: string): ActivityChange[] {
+    return this.#db.prepare(`
+      SELECT a.habit_id, a.starts_on, a.state FROM habit_activity a JOIN habits h ON h.id = a.habit_id
+      WHERE h.user_id = ? AND a.starts_on <= ?
+        AND (a.starts_on >= ? OR a.starts_on = (
+          SELECT MAX(starts_on) FROM habit_activity WHERE habit_id = a.habit_id AND starts_on < ?
+        ))
+    `).all(userId, through, from, from).map((row) => ({
+      habitId: integer(row, 'habit_id'), startsOn: text(row, 'starts_on'), state: activity(row),
+    }));
+  }
+
+  #activityAt(habitId: number, day: string): Activity {
+    const row = this.#db.prepare(`
+      SELECT state FROM habit_activity WHERE habit_id = ? AND starts_on <= ? ORDER BY starts_on DESC LIMIT 1
+    `).get(habitId, day);
+    return row ? activity(row) : 'active';
+  }
+
+  setHabitActivity(userId: number, habitId: number, day: string, state: Activity): boolean {
+    return this.#transaction(() => {
+      if (!this.habitOnDay(userId, habitId, day)) return false;
+      if (this.#activityAt(habitId, day) !== state) {
+        this.#db.prepare(`
+          INSERT INTO habit_activity (habit_id, starts_on, state) VALUES (?, ?, ?)
+          ON CONFLICT (habit_id, starts_on) DO UPDATE SET state = excluded.state
+        `).run(habitId, day, state);
+      }
+      return true;
+    });
   }
 
   recordCheckIn(userId: number, habitId: number, day: string, status: Status): boolean {
     return this.#transaction(() => {
       const current = this.habitOnDay(userId, habitId, day);
-      if (!current) return false;
+      if (!current || !isScheduledOn(current, day)) return false;
       const period = periodStart(current.cadence, day);
       const entry = this.#db.prepare('SELECT status FROM check_ins WHERE habit_id = ? AND period_start = ?')
         .get(habitId, period);
+      if (!entry && this.#activityAt(habitId, day) !== 'active') return false;
       const previous = entry ? text(entry, 'status') : null;
       if (previous === status) return true;
       this.#db.prepare(`
@@ -292,6 +406,77 @@ export class Store {
       SELECT c.habit_id, c.period_start, c.status FROM check_ins c JOIN habits h ON h.id = c.habit_id
       WHERE h.user_id = ? AND c.period_start BETWEEN ? AND ?
     `).all(userId, from, through).map(checkIn);
+  }
+
+  goalsFor(userId: number, year: number): Goal[] {
+    return this.#db.prepare(`SELECT ${goalColumns} FROM goals WHERE user_id = ? AND year = ? ORDER BY id`)
+      .all(userId, year).map(goal);
+  }
+
+  goalFor(userId: number, id: number): Goal | undefined {
+    const row = this.#db.prepare(`SELECT ${goalColumns} FROM goals WHERE user_id = ? AND id = ?`).get(userId, id);
+    return row && goal(row);
+  }
+
+  saveGoal(userId: number, id: number | null, plan: GoalPlan, milestones: readonly number[]): number | null {
+    return this.#transaction(() => {
+      const { year, title, unit, target } = plan;
+      const row = id === null
+        ? this.#db.prepare('INSERT INTO goals (user_id, year, title, unit, target) VALUES (?, ?, ?, ?, ?) RETURNING id')
+          .get(userId, year, title, unit, target)
+        : this.#db.prepare('UPDATE goals SET year = ?, title = ?, unit = ?, target = ? WHERE user_id = ? AND id = ? RETURNING id')
+          .get(year, title, unit, target, userId, id);
+      if (!row) {
+        if (id === null) throw new Error('Goal insert did not return an id');
+        return null;
+      }
+      const goalId = integer(row, 'id');
+      if (id !== null) this.#db.prepare('DELETE FROM goal_milestones WHERE goal_id = ?').run(goalId);
+      const insert = this.#db.prepare('INSERT INTO goal_milestones (goal_id, threshold) VALUES (?, ?)');
+      for (const threshold of milestones) insert.run(goalId, threshold);
+      return goalId;
+    });
+  }
+
+  goalMilestones(userId: number, id: number): number[] {
+    return this.#db.prepare(`
+      SELECT m.threshold FROM goal_milestones m JOIN goals g ON g.id = m.goal_id
+      WHERE g.user_id = ? AND g.id = ? ORDER BY m.threshold
+    `).all(userId, id).map((row) => integer(row, 'threshold'));
+  }
+
+  setGoalProgress(userId: number, id: number, amount: number): boolean {
+    return this.#db.prepare('UPDATE goals SET amount = ? WHERE user_id = ? AND id = ?')
+      .run(amount, userId, id).changes !== 0;
+  }
+
+  goalHabitIds(userId: number, id: number): Set<number> {
+    return new Set(this.#db.prepare(`
+      SELECT l.habit_id FROM goal_habits l JOIN goals g ON g.id = l.goal_id WHERE g.user_id = ? AND g.id = ?
+    `).all(userId, id).map((row) => integer(row, 'habit_id')));
+  }
+
+  goalsLinkedTo(userId: number, habitId: number): Array<Pick<Goal, 'id' | 'year' | 'title'>> {
+    return this.#db.prepare(`
+      SELECT g.id, g.year, g.title FROM goals g JOIN goal_habits l ON l.goal_id = g.id
+      WHERE g.user_id = ? AND l.habit_id = ? ORDER BY g.year DESC, g.id
+    `).all(userId, habitId).map((row) => ({ id: integer(row, 'id'), year: integer(row, 'year'), title: text(row, 'title') }));
+  }
+
+  linkGoalHabit(userId: number, id: number, habitId: number): boolean {
+    return this.#db.prepare(`
+      INSERT INTO goal_habits (goal_id, habit_id)
+      SELECT g.id, h.id FROM goals g JOIN habits h ON h.user_id = g.user_id
+      WHERE g.user_id = ? AND g.id = ? AND h.id = ?
+      ON CONFLICT (goal_id, habit_id) DO UPDATE SET habit_id = excluded.habit_id
+    `).run(userId, id, habitId).changes !== 0;
+  }
+
+  unlinkGoalHabit(userId: number, id: number, habitId: number): boolean {
+    return this.#db.prepare(`
+      DELETE FROM goal_habits WHERE goal_id = ? AND habit_id = ?
+        AND EXISTS (SELECT 1 FROM goals WHERE id = goal_id AND user_id = ?)
+    `).run(id, habitId, userId).changes !== 0;
   }
 
   groupFor(userId: number): { title: string; inviteCode: string | null; sharing: boolean } | undefined {

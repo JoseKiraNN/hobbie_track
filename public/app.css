@@ -148,8 +148,35 @@ nav a[aria-current="page"], nav a:hover { color: var(--mint); text-decoration: u
 .check-in-date summary, .habit-progress summary { cursor: pointer; color: var(--mint); }
 .habit-progress { margin-top: .65rem; font-size: .9rem; }
 .habit-progress[open] .progress { margin-top: .5rem; }
+.weekly-target-status { color: var(--muted); margin: .5rem 0; font-size: .9rem; }
+.weekly-target-status strong { color: var(--ink); }
 .dashboard-summary { margin-top: 1.25rem; }
 .dashboard-camp { margin: 1.15rem auto 0; }
+.habit-management { margin-top: 1.25rem; }
+.weekday-plan { min-width: 0; margin: .45rem 0; border: 1px solid var(--line); }
+.weekday-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .15rem .5rem; }
+.weekday-options label { display: flex; align-items: center; gap: .4rem; margin: 0; }
+.weekday-options input { width: 1.15rem; min-height: 1.15rem; accent-color: var(--mint); }
+.habit-plan-form select:not(:has([value="weekdays"]:checked)) ~ .weekday-plan,
+.habit-plan-form select:not(:has([value="weekly-target"]:checked)) ~ .weekly-target-plan { display: none; }
+.weekly-target-plan { max-width: 25rem; }
+
+.goals-filter, .goal-progress { margin-bottom: 1rem; }
+.goal-progress strong { color: var(--mint); }
+.milestone-list, .related-habits { display: grid; gap: .5rem; list-style: none; padding: 0; }
+.milestone-list li, .related-habits li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .3rem .75rem;
+  padding: .5rem .65rem;
+  border: 1px solid var(--line);
+  background: var(--well);
+}
+.milestone-list li[data-reached="true"] { border-color: var(--mint); color: var(--mint); }
+.related-habits a { min-width: 0; overflow-wrap: anywhere; }
+#habitos-relacionados .date-filter .stack { flex: 1 1 12rem; min-width: 0; }
 
 .progress[data-check-in] {
   --meter-color: var(--field-line);
@@ -278,6 +305,7 @@ code {
 .map-pixel[data-state="partial"] { background: linear-gradient(135deg, var(--gold) 55%, #88663d 55%); }
 .map-pixel[data-state="missed"] { background: linear-gradient(135deg, #63394f 43%, var(--rose) 43% 57%, #63394f 57%); }
 .map-pixel[data-state="unlogged"] { background-color: #43496d; border-color: var(--field-line); }
+.map-pixel[data-state="pending"] { background: var(--well); border: 2px dashed var(--gold); }
 .map-pixel[data-state="inactive"] { background-color: var(--panel); border-color: #353958; }
 .map-pixel[data-state="future"] { border: 1px dotted var(--line); }
 .map-pixel[aria-current="date"] { outline: 1px solid var(--ink); outline-offset: 1px; }

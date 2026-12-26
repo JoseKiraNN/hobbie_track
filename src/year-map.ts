@@ -1,13 +1,14 @@
 import {
-  addDays, checkInLookup, dateLabel, emptyCounts, mondayOf, periodStarts, progress, weekdayIndex,
+  activityLookup, addDays, checkInLookup, dateLabel, emptyCounts, mondayOf, progress, trackHabitWeek, weekdayIndex,
 } from './tracking.ts';
-import type { CheckIn, Counts, HabitSchedule } from './tracking.ts';
+import type { ActivityChange, CheckIn, Counts, HabitSchedule } from './tracking.ts';
 
 export const pixelLabels = {
   done: 'Cumplido',
   partial: 'Avance parcial',
   missed: 'No cumplido',
   unlogged: 'Sin registro',
+  pending: 'Pendiente',
   inactive: 'Sin hábito previsto',
   future: 'Futuro',
 } as const;
@@ -32,11 +33,14 @@ function pixel(day: string, period: string, future: boolean, counts?: Counts): P
     return { day, state, label: `${period}: ${pixelLabels[state]}`, target: null };
   }
   const score = progress(counts);
-  const state = score.done === score.due ? 'done'
+  const state = score.due === 0 ? 'pending'
+    : score.done === score.due ? 'done'
     : score.done || score.partial ? 'partial'
       : score.missed ? 'missed' : 'unlogged';
-  const label = `${period}: ${pixelLabels[state]} · ${score.percent} % `
-    + `(${score.done} completos, ${score.partial} a medias, ${score.missed} no cumplidos, ${score.unlogged} sin registro)`;
+  const pending = score.pending ? ` · ${score.pending} pendientes` : '';
+  const scored = score.percent === null ? ''
+    : ` · ${score.percent} % (${score.done} completos, ${score.partial} a medias, ${score.missed} no cumplidos, ${score.unlogged} sin registro)`;
+  const label = `${period}: ${pixelLabels[state]}${scored}${pending}`;
   return { day, state, label, target: day };
 }
 
@@ -54,34 +58,48 @@ export function buildYearMap(
   today: string,
   schedules: readonly HabitSchedule[],
   checkIns: readonly CheckIn[],
+  changes: readonly ActivityChange[] = [],
 ) {
   const through = earlier(end, today);
+  const firstWeek = mondayOf(start);
+  const lastWeek = mondayOf(through);
   const daily = new Map<string, Counts>();
-  const weekly = new Map<string, Counts>();
+  const weekly = new Map<string, { counts: Counts; target: string }>();
   const total = emptyCounts();
   const statusFor = checkInLookup(checkIns);
+  const activityFor = activityLookup(changes);
   const ordered = schedules.toSorted((a, b) => a.id - b.id || a.weekStart.localeCompare(b.weekStart));
 
   for (const [index, schedule] of ordered.entries()) {
     const next = ordered[index + 1];
-    const from = later(start, later(schedule.startsOn, schedule.weekStart));
-    const until = next?.id === schedule.id ? earlier(through, addDays(next.weekStart, -1)) : through;
-    const buckets = schedule.cadence === 'weekly' ? weekly : daily;
-    for (const day of periodStarts(schedule.cadence, from, until)) {
-      let counts = buckets.get(day);
-      if (!counts) {
-        counts = emptyCounts();
-        buckets.set(day, counts);
+    const from = later(firstWeek, later(mondayOf(schedule.startsOn), schedule.weekStart));
+    const until = next?.id === schedule.id ? earlier(lastWeek, addDays(next.weekStart, -7)) : lastWeek;
+    for (let monday = from; monday <= until; monday = addDays(monday, 7)) {
+      const tracked = trackHabitWeek(schedule, earlier(today, addDays(monday, 6)), today, statusFor, activityFor);
+      const visible = tracked.days.filter((entry) => entry.day >= start && entry.day <= end);
+      if (schedule.cadence !== 'weekly') {
+        for (const entry of visible) {
+          const counts = daily.get(entry.day) ?? emptyCounts();
+          const state = entry.status ?? 'unlogged';
+          counts[state]++;
+          daily.set(entry.day, counts);
+          if (schedule.weeklyTarget === null) total[state]++;
+        }
       }
-      const status = statusFor(schedule.id, day) ?? 'unlogged';
-      counts[status]++;
-      total[status]++;
+      const last = visible.at(-1);
+      if (tracked.weeklyState && last) {
+        const bucket = weekly.get(monday) ?? { counts: emptyCounts(), target: last.day };
+        bucket.counts[tracked.weeklyState]++;
+        bucket.target = later(bucket.target, last.day);
+        weekly.set(monday, bucket);
+        total[tracked.weeklyState]++;
+      }
     }
   }
 
   const weeks: WeekColumn[] = [];
   const monthColumns: Array<{ label: string; column: number }> = [];
-  let weekStart = mondayOf(start);
+  let weekStart = firstWeek;
   let days = Array<Pixel | null>(7).fill(null);
 
   for (let day = start; ; day = addDays(day, 1)) {
@@ -95,7 +113,8 @@ export function buildYearMap(
       const firstDay = later(start, weekStart);
       const label = `Semana del ${dateLabel(firstDay)} al ${dateLabel(day)}`;
       const referenceDay = later(firstDay, earlier(today, day));
-      weeks.push({ days, weekly: pixel(referenceDay, label, firstDay > today, weekly.get(weekStart)) });
+      const bucket = weekly.get(weekStart);
+      weeks.push({ days, weekly: pixel(bucket?.target ?? referenceDay, label, firstDay > today, bucket?.counts) });
       if (day === end) break;
       weekStart = addDays(day, 1);
       days = Array<Pixel | null>(7).fill(null);

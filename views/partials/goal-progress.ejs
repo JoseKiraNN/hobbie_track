@@ -1,0 +1,4 @@
+<div class="goal-progress">
+  <p><strong><%= goal.amount %> de <%= goal.target %> <%= goal.unit %></strong><% if (goal.amount >= goal.target) { %> · Meta alcanzada<% } %></p>
+  <progress value="<%= Math.min(goal.amount, goal.target) %>" max="<%= goal.target %>" aria-label="Progreso de <%= goal.title %>"></progress>
+</div>

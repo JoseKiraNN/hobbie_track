@@ -22,6 +22,7 @@
         <nav aria-label="Principal">
           <a href="/" <%= title === 'Mi panel' ? 'aria-current=page' : '' %>>Mi panel</a>
           <a href="/mapa" <%= title === 'Mapa anual' || title === 'Mapa mensual' ? 'aria-current=page' : '' %>>Mapa anual</a>
+          <a href="/metas" <%= goalsSection ? 'aria-current=page' : '' %>>Metas</a>
           <a href="/grupo" <%= title === 'Mi grupo' ? 'aria-current=page' : '' %>>Mi grupo</a>
           <% if (user.username === adminUsername) { %>
             <a href="/admin" <%= title === 'Cuentas' ? 'aria-current=page' : '' %>>Cuentas</a>

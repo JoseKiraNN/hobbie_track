@@ -1,0 +1,33 @@
+<%- include('partials/header') %>
+<div class="page-heading">
+  <div>
+    <h1>Gestionar hábitos</h1>
+    <p>Edita tus horarios, recupera un hábito en pausa o consulta el historial de uno archivado.</p>
+  </div>
+  <a class="button" href="/habitos/nuevo">Nuevo hábito</a>
+</div>
+
+<% if (!habits.length) { %>
+  <div class="card empty"><p>Aún no tienes hábitos.</p></div>
+<% } %>
+<% for (const [state, label] of [['active', 'Activos'], ['paused', 'En pausa'], ['archived', 'Archivados']]) { %>
+  <% const list = habits.filter((habit) => habit.activity === state); %>
+  <% if (list.length) { %>
+    <section class="habit-management" aria-labelledby="habits-<%= state %>">
+      <h2 id="habits-<%= state %>"><%= label %></h2>
+      <div class="habit-grid">
+        <% for (const habit of list) { %>
+          <article class="card habit" id="gestion-habito-<%= habit.id %>">
+            <span class="badge"><%= habitLabel(habit) %></span>
+            <h3><%= habit.title %></h3>
+            <div class="actions">
+              <a href="/habitos/<%= habit.id %>/editar" aria-label="Editar <%= habit.title %>">Editar</a>
+              <a href="/mapa?habito=<%= habit.id %>" aria-label="Ver historial de <%= habit.title %>">Ver historial</a>
+            </div>
+          </article>
+        <% } %>
+      </div>
+    </section>
+  <% } %>
+<% } %>
+<%- include('partials/footer') %>

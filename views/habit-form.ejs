@@ -4,28 +4,74 @@
   <h1><%= title %></h1>
   <div class="card">
     <% if (error) { %><p class="notice-error" role="alert"><%= error %></p><% } %>
-    <form class="stack" action="<%= form.id === null ? '/habitos' : `/habitos/${form.id}/editar` %>" method="post">
+    <form class="stack habit-plan-form" action="<%= form.id === null ? '/habitos' : `/habitos/${form.id}/editar` %>" method="post">
       <label for="habit-title">Nombre</label>
       <input id="habit-title" name="title" maxlength="80" placeholder="Ej. Leer, salir a correr" value="<%= form.title %>" required>
       <label for="cadence">Frecuencia</label>
       <select id="cadence" name="cadence" aria-describedby="cadence-hint" required>
-        <option value="" <%= Object.hasOwn(cadenceLabels, form.cadence) ? '' : 'selected' %>>Selecciona una frecuencia</option>
-        <% for (const [value, label] of Object.entries(cadenceLabels)) { %>
+        <option value="" <%= Object.hasOwn(habitModes, form.cadence) ? '' : 'selected' %>>Selecciona una frecuencia</option>
+        <% for (const [value, label] of Object.entries(habitModes)) { %>
           <option value="<%= value %>" <%= value === form.cadence ? 'selected' : '' %>><%= label %></option>
         <% } %>
       </select>
+      <fieldset class="weekday-plan">
+        <legend>Días del hábito</legend>
+        <div class="weekday-options">
+          <% for (const [index, label] of weekdays.entries()) { %>
+            <label><input type="checkbox" name="weekdays" value="<%= index %>" <%= form.days.includes(index) ? 'checked' : '' %>> <%= label %></label>
+          <% } %>
+        </div>
+      </fieldset>
+      <div class="stack weekly-target-plan">
+        <label for="habit-target">Días a cumplir por semana</label>
+        <select id="habit-target" name="weeklyTarget" aria-describedby="habit-target-hint">
+          <option value="">Elige una cantidad</option>
+          <% for (const [index] of weekdays.entries()) { %>
+            <option value="<%= index + 1 %>" <%= String(index + 1) === form.weeklyTarget ? 'selected' : '' %>><%= index + 1 %></option>
+          <% } %>
+        </select>
+        <small id="habit-target-hint">Cada día marcado «Cumplido» suma uno, sin importar qué día de la semana elijas.</small>
+      </div>
       <small id="cadence-hint">
+        El diario se registra cada día; el semanal, una vez entre lunes y domingo.
         <% if (form.id !== null) { %>
-          Si cambias la frecuencia, se aplicará el próximo lunes (<%= effectiveOn %>). No se perderán tus registros.
-        <% } else { %>
-          El diario tiene un registro cada día; el semanal, uno de lunes a domingo.
+          Los cambios de frecuencia, días u objetivo se aplican el próximo lunes (<%= effectiveOn %>); no cambian el historial.
         <% } %>
       </small>
       <div class="actions">
         <button type="submit">Guardar hábito</button>
-        <a href="/">Cancelar</a>
+        <a href="<%= form.id === null ? '/' : '/habitos' %>">Cancelar</a>
       </div>
     </form>
   </div>
+
+  <% if (activity) { %>
+    <section class="card habit-management" id="estado-habito" aria-labelledby="activity-title">
+      <h2 id="activity-title">Estado: <%= activityLabels[activity] %></h2>
+      <p>Pausar o archivar quita el hábito de «Hoy» sin borrar registros ni cambiar los días anteriores. Puedes reactivarlo cuando quieras.</p>
+      <form class="actions" action="/habitos/<%= form.id %>/actividad" method="post">
+        <% if (activity === 'active') { %>
+          <button class="secondary" type="submit" name="state" value="paused">Pausar</button>
+        <% } else { %>
+          <button type="submit" name="state" value="active"><%= activity === 'paused' ? 'Reanudar' : 'Reactivar' %></button>
+        <% } %>
+        <% if (activity !== 'archived') { %>
+          <button class="quiet" type="submit" name="state" value="archived">Archivar</button>
+        <% } %>
+        <a href="/mapa?habito=<%= form.id %>">Ver historial</a>
+      </form>
+    </section>
+  <% } %>
+  <% if (linkedGoals.length) { %>
+    <section class="card habit-management" aria-labelledby="linked-goals">
+      <h2 id="linked-goals">Metas relacionadas</h2>
+      <p>Este hábito apoya tus metas, pero sus registros no suman a ellas.</p>
+      <ul>
+        <% for (const goal of linkedGoals) { %>
+          <li><a href="/metas/<%= goal.id %>"><%= goal.title %> · <%= goal.year %></a></li>
+        <% } %>
+      </ul>
+    </section>
+  <% } %>
 </section>
 <%- include('partials/footer') %>

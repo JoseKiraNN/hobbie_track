@@ -8,7 +8,12 @@
       <li><strong><%= progress.partial %></strong> a medias</li>
       <li><strong><%= progress.missed %></strong> no cumplidos</li>
       <li><strong><%= progress.unlogged %></strong> sin registro</li>
+      <% if (progress.pending) { %><li><strong><%= progress.pending %></strong> todavía pendientes</li><% } %>
     </ul>
+  <% } else if (progress.pending) { %>
+    <p class="muted"><%= progress.pending === 1
+      ? '1 periodo pendiente. Aún no cuenta en el porcentaje.'
+      : `${progress.pending} periodos pendientes. Aún no cuentan en el porcentaje.` %></p>
   <% } else { %>
     <p class="muted"><%= typeof emptyMessage === 'string' ? emptyMessage : 'Todavía no hay hábitos para esta semana.' %></p>
   <% } %>

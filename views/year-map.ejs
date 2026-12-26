@@ -40,7 +40,7 @@
       <button class="secondary" type="submit">Ver mapa</button>
     </form>
   </div>
-  <p id="map-hint" class="muted">Cada columna es una semana. La última fila reúne los hábitos semanales.<%= month ? '' : ' Desliza el mapa si no cabe en tu pantalla.' %></p>
+  <p id="map-hint" class="muted">Cada columna es una semana. La última fila reúne los objetivos semanales. Para los hábitos de varias veces por semana, las casillas diarias muestran los registros, pero solo el resultado semanal cuenta en el porcentaje.<%= month ? '' : ' Desliza el mapa si no cabe en tu pantalla.' %></p>
   <div class="map-scroll" role="region" aria-labelledby="map-title" aria-describedby="map-hint" tabindex="0">
     <table class="map-grid<%= month ? ' map-grid-monthly' : '' %>" aria-label="Mapa de hábitos de <%= periodLabel %>">
       <colgroup><col class="map-label-column"></colgroup>
@@ -84,7 +84,7 @@
   <div>
     <p class="eyebrow"><%= month ? 'Resumen mensual' : 'Resumen anual' %></p>
     <h2 id="map-progress">Progreso acumulado</h2>
-    <p class="muted">Cumplido vale 1 y a medias vale 0,5. No cuentan las fechas futuras ni las anteriores a la creación del hábito.</p>
+    <p class="muted">Cumplido vale 1 y a medias vale 0,5. Las semanas pendientes y los días no previstos quedan fuera del porcentaje.</p>
   </div>
   <%- include('partials/progress', {
     progress: total,

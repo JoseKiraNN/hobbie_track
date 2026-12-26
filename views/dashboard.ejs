@@ -35,7 +35,7 @@
 
   <% if (rows.length === 0) { %>
     <div class="card empty">
-      <% if (isToday) { %>
+      <% if (isToday && !hasHabits) { %>
         <h3>Crea tu primer hábito</h3>
         <p>Empieza desde cero o elige una plantilla. Puedes editarla antes de guardar.</p>
         <div class="actions" role="group" aria-label="Plantillas de hábitos">
@@ -43,6 +43,9 @@
             <a class="button secondary" href="/habitos/nuevo?plantilla=<%= template.key %>"><%= template.title %> · <%= cadenceLabels[template.cadence] %></a>
           <% } %>
         </div>
+      <% } else if (isToday) { %>
+        <h3>No hay hábitos previstos para hoy</h3>
+        <a href="/habitos">Gestionar hábitos</a>
       <% } else { %>
         <h3>No hay hábitos en esta semana</h3>
         <p>Cuando crees un hábito, podrás registrar cómo te fue desde ese día.</p>
@@ -55,13 +58,13 @@
       <article class="card habit" id="habito-<%= habit.id %>">
         <div class="habit-heading">
           <div>
-            <span class="badge"><%= cadenceLabels[habit.cadence] %></span>
+            <span class="badge"><%= habitLabel(habit) %></span>
             <h3><%= habit.title %></h3>
           </div>
           <a href="/habitos/<%= habit.id %>/editar" aria-label="Editar <%= habit.title %>">Editar</a>
         </div>
         <% if (habit.activeOnDay) { %>
-          <p class="status-line"><%= habit.cadence === 'weekly' ? 'Estado de la semana' : 'Estado del día' %>: <strong><%= habit.status ? statusLabels[habit.status] : 'Sin registro' %></strong></p>
+          <p class="status-line"><%= habit.cadence === 'weekly' ? 'Estado de la semana' : 'Estado del día' %>: <strong><%= habit.status ? statusLabels[habit.status] : habit.cadence === 'weekly' && habit.weeklyState === 'pending' ? 'Pendiente' : 'Sin registro' %></strong></p>
           <form class="status-form" action="/habitos/<%= habit.id %>/registro" method="post" aria-label="Registrar <%= habit.title %>">
             <input type="hidden" name="day" value="<%= day %>">
             <% for (const [value, label] of Object.entries(statusLabels)) { %>
@@ -73,10 +76,18 @@
             <% } %>
           </form>
         <% } else { %>
-          <p class="status-line muted">Este hábito aún no existía en la fecha elegida.</p>
+          <p class="status-line muted"><%= day < habit.startsOn ? 'Este hábito aún no existía en la fecha elegida.'
+            : habit.activity !== 'active' ? `${activityLabels[habit.activity]} en esta fecha.` : 'Este hábito no estaba previsto para ese día.' %></p>
+        <% } %>
+        <% if (habit.weeklyTarget !== null) { %>
+          <p class="weekly-target-status">
+            <strong><%= habit.completedDays %> de <%= habit.weeklyTarget %></strong> días cumplidos esta semana
+            · <%= habit.weeklyState === 'pending' ? 'Pendiente' : habit.weeklyState === 'unlogged' ? 'Sin registro'
+              : habit.weeklyState ? statusLabels[habit.weeklyState] : 'Sin suficientes días disponibles' %>
+          </p>
         <% } %>
         <details class="habit-progress"<%= isToday ? '' : ' open' %>>
-          <summary>Progreso semanal · <%= habit.progress.percent %> %</summary>
+          <summary>Progreso semanal · <%= habit.progress.percent === null ? habit.progress.pending ? 'Pendiente' : 'Sin periodos' : `${habit.progress.percent} %` %></summary>
           <%- include('partials/progress', {
             progress: habit.progress,
             progressLabel: `Progreso semanal: ${habit.title}`,
@@ -93,8 +104,11 @@
     <p class="eyebrow">Vista semanal</p>
     <h2 id="weekly-title">Tu progreso</h2>
     <p>Del <%= weekStart %> al <%= weekEnd %>.</p>
-    <p class="muted">Un registro a medias vale la mitad. Los periodos futuros no cuentan.</p>
-    <a href="/mapa?anio=<%= day.slice(0, 4) %>">Ver mapa del año</a>
+    <p class="muted">Las semanas pendientes no bajan el porcentaje. En los hábitos por cantidad, solo «Cumplido» suma un día.</p>
+    <div class="actions">
+      <a href="/habitos">Gestionar hábitos</a>
+      <a href="/mapa?anio=<%= day.slice(0, 4) %>">Ver mapa del año</a>
+    </div>
   </div>
   <%- include('partials/progress', { progress: total, progressLabel: 'Progreso total de la semana' }) %>
 </section>

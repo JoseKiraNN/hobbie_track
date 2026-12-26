@@ -4,6 +4,7 @@ import { mkdtempSync, rmdirSync, unlinkSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createApp } from '../dist/app.js';
 import { Store } from '../dist/store.js';
@@ -64,8 +65,8 @@ async function register(client, username) {
   return response.headers.get('set-cookie');
 }
 
-async function createHabit(client, title, cadence) {
-  const response = await expectStatus(await client.post('/habitos', { title, cadence }), 303);
+async function createHabit(client, title, cadence, options = []) {
+  const response = await expectStatus(await client.post('/habitos', [['title', title], ['cadence', cadence], ...options]), 303);
   const match = /^\/#habito-(\d+)$/.exec(response.headers.get('location'));
   assert.ok(match);
   return match[1];
@@ -198,6 +199,78 @@ test('records daily and weekly habits and preserves past weeks when the cadence 
   assert.match(await page(client, '/?fecha=2027-01-06'), /Estado de la semana: <strong>A medias<\/strong>/);
 });
 
+test('keeps check-ins and their scores when changing fixed days, pausing or archiving a habit', async (t) => {
+  const { origin, advanceTo } = await startApp(t);
+  const client = browser(origin);
+  await register(client, 'ana');
+  await expectStatus(await client.post('/habitos', { title: 'Yoga', cadence: 'weekdays' }), 400);
+  const habit = await createHabit(client, 'Yoga', 'weekdays', [['weekdays', '2'], ['weekdays', '4']]);
+  const activity = `/habitos/${habit}/actividad`;
+  await record(client, habit, '2027-01-06', 'done');
+
+  advanceTo('2027-01-07');
+  assert.doesNotMatch(await page(client, '/'), /<h3>Yoga<\/h3>/);
+  await expectStatus(await client.post(`/habitos/${habit}/registro`, { day: '2027-01-07', status: 'done' }), 404);
+  await expectStatus(await client.post(activity, { state: 'paused' }), 303);
+  assert.match(await page(client, `/habitos/${habit}/editar`), /Estado: En pausa/);
+
+  advanceTo('2027-01-08');
+  await expectStatus(await client.post(`/habitos/${habit}/registro`, { day: '2027-01-08', status: 'done' }), 404);
+  assert.match(await page(client, '/?fecha=2027-01-06'), /Estado del día: <strong>Cumplido<\/strong>/);
+  advanceTo('2027-01-09');
+  await expectStatus(await client.post(activity, { state: 'active' }), 303);
+  const edit = await expectStatus(await client.post(`/habitos/${habit}/editar`, { title: 'Yoga', cadence: 'daily' }), 303);
+  assert.equal(edit.headers.get('location'), `/habitos/${habit}/editar`);
+
+  advanceTo('2027-01-11');
+  await record(client, habit, '2027-01-11', 'partial');
+  await expectStatus(await client.post(activity, { state: 'archived' }), 303);
+  assert.doesNotMatch(await page(client, '/'), /<h3>Yoga<\/h3>/);
+  assert.match(await page(client, '/habitos'), /Archivados<\/h2>[\s\S]*<h3>Yoga<\/h3>/);
+
+  advanceTo('2027-01-12');
+  const history = await page(client, `/mapa?anio=2027&mes=01&habito=${habit}`);
+  assert.match(history, /data-state="inactive" title="7 de enero de 2027: Sin hábito previsto"/);
+  assert.match(history, /data-state="inactive" title="8 de enero de 2027: Sin hábito previsto"/);
+  assert.match(history, /data-state="inactive" title="12 de enero de 2027: Sin hábito previsto"/);
+  assert.match(history, /<progress value="75" max="100" aria-label="Progreso mensual"/);
+  await expectStatus(await client.post(activity, { state: 'active' }), 303);
+  assert.match(await page(client, '/'), /<h3>Yoga<\/h3>/);
+  const offDay = await expectStatus(await client.post('/habitos', { title: 'Paseo', cadence: 'weekdays', weekdays: '6' }), 303);
+  assert.match(offDay.headers.get('location'), /^\/habitos#gestion-habito-\d+$/);
+});
+
+test('counts distinct completed days toward a weekly target without scoring a week still in progress', async (t) => {
+  const { origin, advanceTo } = await startApp(t);
+  const client = browser(origin);
+  advanceTo('2027-01-04');
+  await register(client, 'ana');
+  await expectStatus(await client.post('/habitos', { title: 'Correr', cadence: 'weekly-target', weeklyTarget: '8' }), 400);
+  const run = await createHabit(client, 'Correr', 'weekly-target', [['weeklyTarget', '3']]);
+  const read = await createHabit(client, 'Leer', 'weekdays', [['weekdays', '0']]);
+  await createHabit(client, 'Planificar', 'weekly');
+  await record(client, read, '2027-01-04', 'done');
+  await record(client, run, '2027-01-04', 'done');
+
+  advanceTo('2027-01-06');
+  await record(client, run, '2027-01-05', 'partial');
+  await record(client, run, '2027-01-06', 'done');
+  await record(client, run, '2027-01-06', 'done');
+  const pending = await page(client, '/');
+  assert.match(pending, /<strong>2 de 3<\/strong> días cumplidos esta semana\s*· Pendiente/);
+  assert.match(pending, /Estado de la semana: <strong>Pendiente<\/strong>/);
+  assert.match(pending, /<progress value="100" max="100" aria-label="Progreso total de la semana"/);
+  assert.match(await page(client, `/mapa?habito=${run}`), /data-state="pending" href=/);
+
+  advanceTo('2027-01-07');
+  await record(client, run, '2027-01-07', 'done');
+  assert.match(await page(client, '/'), /<strong>3 de 3<\/strong> días cumplidos esta semana\s*· Cumplido/);
+  const map = await page(client, `/mapa?habito=${run}`);
+  assert.match(map, /<progress value="100" max="100" aria-label="Progreso anual"/);
+  assert.match(map, /<li><strong>1<\/strong> completos/);
+  assert.doesNotMatch(map, /<li><strong>3<\/strong> completos/);
+});
+
 test('uses the selected check-in to style the habit meter without changing the weekly score', async (t) => {
   const { origin, advanceTo } = await startApp(t);
   const client = browser(origin);
@@ -309,6 +382,7 @@ test('only shares opt-in summaries inside the invited group and never shows priv
   assert.doesNotMatch(await page(owner, '/grupo'), /<h3>leo<\/h3>/);
   await expectStatus(await owner.get(`/habitos/${habit}/editar`), 404);
   await expectStatus(await owner.post(`/habitos/${habit}/editar`, { title: 'Otro', cadence: 'daily' }), 404);
+  await expectStatus(await owner.post(`/habitos/${habit}/actividad`, { state: 'archived' }), 404);
   await expectStatus(await owner.post(`/habitos/${habit}/registro`, { day: '2027-01-06', status: 'done' }), 404);
   await expectStatus(await owner.post(`/habitos/${habit}/registro/deshacer`, { day: '2027-01-06', status: 'partial' }), 404);
 
@@ -323,6 +397,47 @@ test('only shares opt-in summaries inside the invited group and never shows priv
 
   await expectStatus(await friend.post('/grupo/compartir', { sharing: 'no' }), 303);
   assert.doesNotMatch(await page(owner, '/grupo'), /<h3>leo<\/h3>/);
+});
+
+test('tracks annual milestones separately from owned, optionally linked habits', async (t) => {
+  const { origin } = await startApp(t);
+  const owner = browser(origin);
+  const other = browser(origin);
+  await register(owner, 'ana');
+  await register(other, 'leo');
+  const reading = await createHabit(owner, 'Leer cada día', 'daily');
+  const library = await createHabit(owner, 'Visitar la biblioteca', 'weekly');
+  const foreign = await createHabit(other, 'Hábito ajeno', 'daily');
+  const input = { year: '2028', title: 'Leer 20 libros', unit: 'libros', target: '20', milestones: '15, 5, 10' };
+  await expectStatus(await owner.post('/metas', { ...input, milestones: '5, 20' }), 400);
+  const created = await expectStatus(await owner.post('/metas', input), 303);
+  const goal = created.headers.get('location');
+  assert.match(goal, /^\/metas\/\d+$/);
+  assert.doesNotMatch(await page(owner, '/metas'), /Leer 20 libros/);
+  assert.match(await page(owner, '/metas?anio=2028'), /Leer 20 libros/);
+  await expectStatus(await owner.post(`${goal}/habitos`, { habitId: foreign }), 404);
+  await expectStatus(await other.get(goal), 404);
+  await expectStatus(await other.post(`${goal}/progreso`, { amount: '20' }), 404);
+  await expectStatus(await other.post(`${goal}/habitos`, { habitId: foreign }), 404);
+  await expectStatus(await owner.post(`${goal}/habitos`, { habitId: reading }), 303);
+  await expectStatus(await owner.post(`${goal}/habitos`, { habitId: library }), 303);
+  await record(owner, reading, '2027-01-06', 'done');
+  await record(owner, library, '2027-01-06', 'done');
+  assert.match(await page(owner, goal), /<strong>0 de 20 libros<\/strong>/);
+  assert.match(await page(owner, `/habitos/${reading}/editar`), /Metas relacionadas[\s\S]*Leer 20 libros/);
+
+  await expectStatus(await owner.post(`${goal}/progreso`, { amount: '-1' }), 400);
+  await expectStatus(await owner.post(`${goal}/progreso`, { amount: '7' }), 303);
+  const seven = await page(owner, goal);
+  assert.match(seven, /<progress value="7" max="20" aria-label="Progreso de Leer 20 libros"/);
+  assert.match(seven, /data-reached="true">\s*<strong>5 libros<\/strong>[\s\S]*data-reached="false">\s*<strong>10 libros<\/strong>/);
+  await expectStatus(await owner.post(`${goal}/editar`, { ...input, milestones: '5, 12, 15' }), 303);
+  assert.match(await page(owner, goal), /<strong>7 de 20 libros<\/strong>[\s\S]*<strong>12 libros<\/strong>[\s\S]*Leer cada día/);
+  await expectStatus(await owner.post(`${goal}/progreso`, { amount: '3' }), 303);
+  assert.doesNotMatch(await page(owner, goal), /data-reached="true"/);
+  await expectStatus(await owner.post(`${goal}/habitos/${reading}/quitar`, {}), 303);
+  assert.doesNotMatch(await page(owner, `/habitos/${reading}/editar`), /Metas relacionadas/);
+  assert.match(await page(owner, goal), /Visitar la biblioteca/);
 });
 
 test('rejects shorter passwords and accepts six-character passwords at registration and login', async (t) => {
@@ -359,25 +474,55 @@ test('blocks foreign-origin writes and invalidates the session on logout', async
   assert.match(await page(client, '/'), /Hola, ana/);
 });
 
-test('keeps check-ins after closing and reopening the database', () => {
+test('migrates pre-existing schedules and persists goals and habit activity across restarts', () => {
   const folder = mkdtempSync(join(tmpdir(), 'ritmo-test-'));
   const file = join(folder, 'test.sqlite');
   try {
-    const first = new Store(file);
-    let userId;
-    let habitId;
+    const legacy = new DatabaseSync(file);
     try {
-      userId = first.createUser('ana', 'unused-in-storage-test').id;
-      habitId = first.createHabit(userId, 'Leer', 'daily', '2027-01-06');
-      assert.equal(first.recordCheckIn(userId, habitId, '2027-01-06', 'partial'), true);
+      legacy.exec(`
+        CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_digest TEXT NOT NULL) STRICT;
+        CREATE TABLE habits (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), title TEXT NOT NULL, starts_on TEXT NOT NULL) STRICT;
+        CREATE TABLE habit_schedules (
+          habit_id INTEGER NOT NULL REFERENCES habits(id), week_start TEXT NOT NULL,
+          cadence TEXT NOT NULL CHECK (cadence IN ('daily', 'weekly')), PRIMARY KEY (habit_id, week_start)
+        ) STRICT;
+        CREATE TABLE check_ins (
+          habit_id INTEGER NOT NULL REFERENCES habits(id), period_start TEXT NOT NULL,
+          status TEXT NOT NULL, PRIMARY KEY (habit_id, period_start)
+        ) STRICT;
+        INSERT INTO users VALUES (1, 'ana', 'unused-in-storage-test');
+        INSERT INTO habits VALUES (2, 1, 'Leer', '2027-01-06');
+        INSERT INTO habit_schedules VALUES (2, '2027-01-04', 'daily'), (2, '2027-01-11', 'weekly');
+        INSERT INTO check_ins VALUES (2, '2027-01-06', 'partial');
+      `);
     } finally {
-      first.close();
+      legacy.close();
+    }
+    const migrated = new Store(file);
+    let goalId;
+    try {
+      assert.equal(migrated.setHabitActivity(1, 2, '2027-01-08', 'archived'), true);
+      goalId = migrated.saveGoal(1, null, { year: 2027, title: 'Leer libros', unit: 'libros', target: 20 }, [5, 10]);
+      assert.equal(migrated.linkGoalHabit(1, goalId, 2), true);
+      assert.equal(migrated.setGoalProgress(1, goalId, 5), true);
+    } finally {
+      migrated.close();
     }
     const reopened = new Store(file);
     try {
-      assert.deepEqual(reopened.checkInsThrough(userId, '2027-01-06'), [
-        { habitId, periodStart: '2027-01-06', status: 'partial' },
+      assert.deepEqual(reopened.checkInsThrough(1, '2027-01-06'), [
+        { habitId: 2, periodStart: '2027-01-06', status: 'partial' },
       ]);
+      assert.equal(reopened.habitOnDay(1, 2, '2027-01-08').dayMask, 127);
+      assert.equal(reopened.habitOnDay(1, 2, '2027-01-11').cadence, 'weekly');
+      assert.equal(reopened.habitOnDay(1, 2, '2027-01-11').weeklyTarget, null);
+      assert.deepEqual(reopened.activitiesBetween(1, '2027-01-11', '2027-01-11'), [
+        { habitId: 2, startsOn: '2027-01-08', state: 'archived' },
+      ]);
+      assert.equal(reopened.goalFor(1, goalId).amount, 5);
+      assert.deepEqual(reopened.goalMilestones(1, goalId), [5, 10]);
+      assert.deepEqual(reopened.goalHabitIds(1, goalId), new Set([2]));
     } finally {
       reopened.close();
     }

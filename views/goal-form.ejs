@@ -1,0 +1,28 @@
+<%- include('partials/header') %>
+<section class="narrow">
+  <p class="eyebrow">Metas anuales</p>
+  <h1><%= title %></h1>
+  <div class="card">
+    <% if (error) { %><p class="notice-error" role="alert"><%= error %></p><% } %>
+    <form class="stack" action="<%= form.id === null ? '/metas' : `/metas/${form.id}/editar` %>" method="post">
+      <label for="goal-title">¿Qué quieres lograr?</label>
+      <input id="goal-title" name="title" maxlength="80" placeholder="Ej. Leer más" value="<%= form.title %>" required>
+      <label for="goal-year">Año</label>
+      <input id="goal-year" name="year" type="number" value="<%= form.year %>" min="1000" max="9999" required>
+      <label for="goal-target">Cantidad objetivo</label>
+      <input id="goal-target" name="target" type="number" min="1" max="<%= maxGoalAmount %>" step="1"
+        placeholder="Ej. 20" value="<%= form.target %>" required>
+      <label for="goal-unit">Unidad</label>
+      <input id="goal-unit" name="unit" maxlength="24" placeholder="Ej. libros" value="<%= form.unit %>" required>
+      <label for="goal-milestones">Hitos intermedios (opcional)</label>
+      <input id="goal-milestones" name="milestones" maxlength="140" placeholder="Ej. 5, 10, 15"
+        value="<%= form.milestones %>" aria-describedby="goal-milestones-hint">
+      <small id="goal-milestones-hint">Se alcanzan automáticamente al llegar a esas cantidades. Sepáralas por comas.</small>
+      <div class="actions">
+        <button type="submit">Guardar meta</button>
+        <a href="<%= form.id === null ? '/metas' : `/metas/${form.id}` %>">Cancelar</a>
+      </div>
+    </form>
+  </div>
+</section>
+<%- include('partials/footer') %>

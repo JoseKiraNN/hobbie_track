@@ -5,17 +5,20 @@ import type { ErrorRequestHandler, Request, Response } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
 import { hashPassword, randomToken, tokenHash, verifyPassword } from './security.ts';
-import type { Store, User } from './store.ts';
+import { maxGoalAmount } from './store.ts';
+import type { Goal, Store, User } from './store.ts';
 import {
-  addDays, cadenceLabels, calendarDayIn, dateLabel, isCadence, isCalendarDay,
-  isStatus, mondayOf, nextMonday, statusLabels, summarizeWeek,
+  activityLabels, activityLookup, addDays, allWeekdays, cadenceLabels, calendarDayIn, dateLabel, habitLabel, isActivity,
+  isCadence, isCalendarDay, isScheduledOn, isStatus, mondayOf, nextMonday, statusLabels, summarizeWeek, weekdays,
 } from './tracking.ts';
-import type { Cadence } from './tracking.ts';
+import type { Cadence, HabitPlan } from './tracking.ts';
 import { buildYearMap, pixelLabels } from './year-map.ts';
 
 type AppRequest = Request<Request['params'], unknown, unknown>;
 type AppResponse = Response<unknown, { user: User | null }>;
 type AuthPage = 'entrar' | 'registro';
+type HabitForm = { id: number | null; title: string; cadence: string; days: number[]; weeklyTarget: string };
+type GoalForm = { id: number | null; title: string; year: string; unit: string; target: string; milestones: string };
 
 interface AppOptions {
   origin: URL;
@@ -31,6 +34,8 @@ const usernamePattern = /^[a-z0-9][a-z0-9_]{2,23}$/;
 const passwordLength = { min: 6, max: 128 };
 const sessionPattern = /^[A-Za-z0-9_-]{43}$/;
 const invitePattern = /^[A-Za-z0-9_-]{24}$/;
+const yearPattern = /^[1-9]\d{3}$/;
+const habitModes = { ...cadenceLabels, weekdays: 'Días concretos', 'weekly-target': 'Varias veces por semana' } as const;
 const habitTemplates: ReadonlyArray<{ key: string; title: string; cadence: Cadence }> = [
   { key: 'leer', title: 'Leer 10 páginas', cadence: 'daily' },
   { key: 'caminar', title: 'Caminar 20 minutos', cadence: 'daily' },
@@ -46,9 +51,14 @@ function hasValidPasswordLength(password: string): boolean {
   return password.length >= passwordLength.min && password.length <= passwordLength.max;
 }
 
+function formValue(body: unknown, name: string): unknown {
+  return body && typeof body === 'object' && Object.hasOwn(body, name)
+    ? (body as Record<string, unknown>)[name]
+    : undefined;
+}
+
 function field(body: unknown, name: string): string {
-  if (!body || typeof body !== 'object' || !Object.hasOwn(body, name)) return '';
-  const value = (body as Record<string, unknown>)[name];
+  const value = formValue(body, name);
   return typeof value === 'string' ? value : '';
 }
 
@@ -56,6 +66,10 @@ function idParam(value: unknown): number | null {
   if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value)) return null;
   const id = Number(value);
   return Number.isSafeInteger(id) ? id : null;
+}
+
+function wholeNumber(value: string): number | null {
+  return /^\d{1,9}$/.test(value) ? Number(value) : null;
 }
 
 function avatarFor(userId: number) {
@@ -99,16 +113,10 @@ function authPage(res: AppResponse, page: AuthPage, username = '', error: string
   });
 }
 
-function habitPage(
-  res: AppResponse,
-  form: { id: number | null; title: string; cadence: string },
-  today: string,
-  error: string | null = null,
-): void {
-  res.status(error ? 400 : 200).render('habit-form', {
-    title: form.id === null ? 'Nuevo hábito' : 'Editar hábito',
-    form,
-    effectiveOn: dateLabel(nextMonday(today)),
+function goalFormPage(res: AppResponse, form: GoalForm, error: string | null = null): void {
+  res.status(error ? 400 : 200).render('goal-form', {
+    title: form.id === null ? 'Nueva meta anual' : 'Editar meta anual',
+    goalsSection: true, form, maxGoalAmount,
     error,
   });
 }
@@ -136,28 +144,114 @@ export function createApp(store: Store, options: AppOptions) {
     res.redirect(303, '/');
   }
 
-  function weekFor(userId: number, through: string, selectedDay = through, habitId: number | null = null) {
+  function weekFor(userId: number, through: string, currentDay: string, selectedDay = through, habitId: number | null = null) {
     const habits = store.habitsThrough(userId, through);
     return summarizeWeek(
       habitId === null ? habits : habits.filter((habit) => habit.id === habitId),
-      store.checkInsThrough(userId, through), through, selectedDay,
+      store.checkInsThrough(userId, through), through, selectedDay, currentDay,
+      store.activitiesBetween(userId, mondayOf(through), through),
     );
+  }
+
+  function habitPage(res: AppResponse, userId: number, form: HabitForm, day: string, error: string | null = null): void {
+    res.status(error ? 400 : 200).render('habit-form', {
+      title: form.id === null ? 'Nuevo hábito' : 'Editar hábito',
+      form, habitModes, weekdays,
+      effectiveOn: dateLabel(nextMonday(day)),
+      activity: form.id === null ? null : activityLookup(store.activitiesBetween(userId, day, day))(form.id, day),
+      linkedGoals: form.id === null ? [] : store.goalsLinkedTo(userId, form.id),
+      error,
+    });
   }
 
   function saveHabit(res: AppResponse, userId: number, body: unknown, day: string, id: number | null): void {
     const title = field(body, 'title').trim();
     const cadence = field(body, 'cadence');
-    if (!title || title.length > 80 || !isCadence(cadence)) {
-      habitPage(res, { id, title, cadence }, day, 'Escribe un nombre de hasta 80 caracteres y elige una frecuencia.');
+    const rawDays = formValue(body, 'weekdays');
+    const values = Array.isArray(rawDays) ? rawDays : rawDays === undefined ? [] : [rawDays];
+    const days = weekdays.map((_, index) => index).filter((index) => values.includes(String(index)));
+    const weeklyTarget = field(body, 'weeklyTarget');
+    const form = { id, title, cadence, days, weeklyTarget };
+    if (!title || title.length > 80 || !Object.hasOwn(habitModes, cadence)) {
+      habitPage(res, userId, form, day, 'Escribe un nombre de hasta 80 caracteres y elige una frecuencia.');
       return;
     }
+    const plan: HabitPlan = { cadence: isCadence(cadence) ? cadence : 'daily', dayMask: allWeekdays, weeklyTarget: null };
+    if (cadence === 'weekdays') {
+      if (days.length === 0 || days.length !== values.length) {
+        habitPage(res, userId, form, day, 'Elige al menos un día de la semana.');
+        return;
+      }
+      plan.dayMask = days.reduce((mask, index) => mask | (1 << index), 0);
+    } else if (cadence === 'weekly-target') {
+      const target = wholeNumber(weeklyTarget);
+      if (target === null || target < 1 || target > weekdays.length) {
+        habitPage(res, userId, form, day, 'Elige entre 1 y 7 días de cumplimiento por semana.');
+        return;
+      }
+      plan.weeklyTarget = target;
+    }
     if (id === null) {
-      id = store.createHabit(userId, title, cadence, day);
-    } else if (!store.updateHabit(userId, id, title, cadence, day)) {
+      const habitId = store.createHabit(userId, title, plan, day);
+      const scheduled = isScheduledOn({ ...plan, id: habitId, title, startsOn: day }, day);
+      res.redirect(303, scheduled ? `/#habito-${habitId}` : `/habitos#gestion-habito-${habitId}`);
+      return;
+    }
+    if (!store.updateHabit(userId, id, title, plan, day)) {
       problem(res, 404, 'No encontramos ese hábito.');
       return;
     }
-    res.redirect(303, `/#habito-${id}`);
+    res.redirect(303, `/habitos/${id}/editar`);
+  }
+
+  function showGoal(res: AppResponse, userId: number, goal: Goal, error: string | null = null): void {
+    const habits = store.habitsThrough(userId, today());
+    const linked = store.goalHabitIds(userId, goal.id);
+    res.status(error ? 400 : 200).render('goal', {
+      title: goal.title, goalsSection: true, goal, maxGoalAmount, error,
+      milestones: store.goalMilestones(userId, goal.id),
+      related: habits.filter((habit) => linked.has(habit.id)),
+      available: habits.filter((habit) => !linked.has(habit.id)),
+    });
+  }
+
+  function saveGoal(res: AppResponse, userId: number, body: unknown, id: number | null): void {
+    const form: GoalForm = {
+      id, title: field(body, 'title').trim(), year: field(body, 'year'), unit: field(body, 'unit').trim(),
+      target: field(body, 'target'), milestones: field(body, 'milestones').trim(),
+    };
+    const target = wholeNumber(form.target);
+    if (!form.title || form.title.length > 80 || !form.unit || form.unit.length > 24
+      || !yearPattern.test(form.year) || target === null || target < 1) {
+      goalFormPage(res, form, 'Escribe un nombre, un año de cuatro cifras, una unidad y un objetivo entero mayor que cero.');
+      return;
+    }
+    const thresholds = form.milestones ? form.milestones.split(',').map((part) => wholeNumber(part.trim())) : [];
+    if (thresholds.length > 12 || thresholds.some((value) => value === null || value < 1 || value >= target)
+      || new Set(thresholds).size !== thresholds.length) {
+      goalFormPage(res, form, 'Escribe hasta 12 hitos distintos, separados por comas. Cada hito debe ser un entero menor que el objetivo y mayor que cero.');
+      return;
+    }
+    const goalId = store.saveGoal(userId, id, {
+      title: form.title, year: Number(form.year), unit: form.unit, target,
+    }, thresholds.filter((value) => value !== null));
+    if (goalId === null) {
+      problem(res, 404, 'No encontramos esa meta.', '/metas');
+      return;
+    }
+    res.redirect(303, `/metas/${goalId}`);
+  }
+
+  function withGoal(handler: (req: AppRequest, res: AppResponse, user: User, goal: Goal) => void) {
+    return withUser((req, res, user) => {
+      const id = idParam(req.params.id);
+      const goal = id === null ? undefined : store.goalFor(user.id, id);
+      if (!goal) {
+        problem(res, 404, 'No encontramos esa meta.', '/metas');
+        return;
+      }
+      handler(req, res, user, goal);
+    });
   }
 
   app.disable('x-powered-by');
@@ -168,6 +262,9 @@ export function createApp(store: Store, options: AppOptions) {
   app.locals.adminUsername = options.adminUsername ?? null;
   app.locals.cadenceLabels = cadenceLabels;
   app.locals.statusLabels = statusLabels;
+  app.locals.activityLabels = activityLabels;
+  app.locals.habitLabel = habitLabel;
+  app.locals.goalsSection = false;
 
   app.use(helmet({
     contentSecurityPolicy: { directives: { upgradeInsecureRequests: secure ? [] : null } },
@@ -266,8 +363,9 @@ export function createApp(store: Store, options: AppOptions) {
     const weekStart = mondayOf(day);
     const weekEnd = addDays(weekStart, 6);
     const through = weekEnd < currentDay ? weekEnd : currentDay;
-    const { rows, total } = weekFor(user.id, through, day);
+    const { rows, total } = weekFor(user.id, through, currentDay, day);
     const isToday = day === currentDay;
+    const visible = rows.filter((habit) => isToday ? habit.scheduledOnDay : habit.hasTrackedDays);
     res.render('dashboard', {
       title: 'Mi panel',
       avatar: avatarFor(user.id),
@@ -277,8 +375,9 @@ export function createApp(store: Store, options: AppOptions) {
       selectedDate: dateLabel(day),
       weekStart: dateLabel(weekStart),
       weekEnd: dateLabel(weekEnd),
-      rows: isToday ? rows.toSorted((a, b) => Number(a.status !== undefined) - Number(b.status !== undefined)) : rows,
-      pending: rows.filter((habit) => habit.activeOnDay && habit.status === undefined).length,
+      rows: isToday ? visible.toSorted((a, b) => Number(b.pendingOnDay) - Number(a.pendingOnDay)) : visible,
+      pending: visible.filter((habit) => habit.pendingOnDay).length,
+      hasHabits: rows.length > 0,
       total,
       undoableHabits: store.undoableHabitsOn(user.id, day),
       habitTemplates,
@@ -288,7 +387,7 @@ export function createApp(store: Store, options: AppOptions) {
   app.get('/mapa', withUser((req, res, user) => {
     const currentDay = today();
     const year = req.query.anio ?? currentDay.slice(0, 4);
-    if (typeof year !== 'string' || !/^[1-9]\d{3}$/.test(year)) {
+    if (typeof year !== 'string' || !yearPattern.test(year)) {
       problem(res, 400, 'Elige un año de cuatro cifras.', '/mapa');
       return;
     }
@@ -315,8 +414,11 @@ export function createApp(store: Store, options: AppOptions) {
     const nextMonth = month && monthOptions[Number(month.value)];
     const end = nextMonth ? addDays(`${year}-${nextMonth.value}-01`, -1) : `${year}-12-31`;
     const through = end < currentDay ? end : currentDay;
-    const schedules = through < start ? [] : store.schedulesBetween(user.id, start, through);
-    const checkIns = through < start ? [] : store.checkInsBetween(user.id, mondayOf(start), through);
+    const weekEnd = addDays(mondayOf(through), 6);
+    const mapThrough = weekEnd < currentDay ? weekEnd : currentDay;
+    const schedules = through < start ? [] : store.schedulesBetween(user.id, start, mapThrough);
+    const checkIns = through < start ? [] : store.checkInsBetween(user.id, mondayOf(start), mapThrough);
+    const activities = through < start ? [] : store.activitiesBetween(user.id, mondayOf(start), mapThrough);
     const todayParams = new URLSearchParams({ anio: currentDay.slice(0, 4), mes: currentDay.slice(5, 7) });
     if (habitId !== null) todayParams.set('habito', String(habitId));
     const trend = through < start ? [] : Array.from({ length: 4 }, (_, index) => {
@@ -324,7 +426,7 @@ export function createApp(store: Store, options: AppOptions) {
       const to = index === 3 ? through : addDays(from, 6);
       return {
         label: `Del ${dateLabel(from)} al ${dateLabel(to)}`,
-        progress: weekFor(user.id, to, to, habitId).total,
+        progress: weekFor(user.id, to, currentDay, to, habitId).total,
       };
     });
     res.render('year-map', {
@@ -334,18 +436,29 @@ export function createApp(store: Store, options: AppOptions) {
       year, month, monthOptions, habits, selectedHabit, currentDay, pixelLabels, trend,
       ...buildYearMap(start, end, currentDay,
         selectedHabit ? schedules.filter((schedule) => schedule.id === selectedHabit.id) : schedules,
-        checkIns),
+        checkIns, activities),
     });
   }));
 
-  app.get('/habitos/nuevo', withUser((req, res) => {
+  app.get('/habitos', withUser((_req, res, user) => {
+    const day = today();
+    const activityFor = activityLookup(store.activitiesBetween(user.id, day, day));
+    res.render('habits', {
+      title: 'Gestionar hábitos',
+      habits: store.habitsThrough(user.id, day).map((habit) => ({ ...habit, activity: activityFor(habit.id, day) })),
+    });
+  }));
+
+  app.get('/habitos/nuevo', withUser((req, res, user) => {
     const key = req.query.plantilla;
     const template = habitTemplates.find((option) => option.key === key);
     if (key !== undefined && !template) {
       problem(res, 400, 'No encontramos esa plantilla.', '/habitos/nuevo');
       return;
     }
-    habitPage(res, { id: null, title: template?.title ?? '', cadence: template?.cadence ?? 'daily' }, today());
+    habitPage(res, user.id, {
+      id: null, title: template?.title ?? '', cadence: template?.cadence ?? 'daily', days: [], weeklyTarget: '',
+    }, today());
   }));
 
   app.post('/habitos', withUser((req, res, user) => {
@@ -362,7 +475,26 @@ export function createApp(store: Store, options: AppOptions) {
     }
     const next = store.habitOnDay(user.id, current.id, nextMonday(currentDay));
     if (!next) throw new Error('Habit has no schedule for the following week');
-    habitPage(res, { id: current.id, title: current.title, cadence: next.cadence }, currentDay);
+    habitPage(res, user.id, {
+      id: current.id, title: current.title,
+      cadence: next.weeklyTarget !== null ? 'weekly-target' : next.dayMask === allWeekdays ? next.cadence : 'weekdays',
+      days: next.dayMask === allWeekdays ? [] : weekdays.map((_, index) => index).filter((index) => (next.dayMask & (1 << index)) !== 0),
+      weeklyTarget: next.weeklyTarget === null ? '' : String(next.weeklyTarget),
+    }, currentDay);
+  }));
+
+  app.post('/habitos/:id/actividad', withUser((req, res, user) => {
+    const id = idParam(req.params.id);
+    const state = field(req.body, 'state');
+    if (!isActivity(state)) {
+      problem(res, 400, 'Elige un estado válido para el hábito.', '/habitos');
+      return;
+    }
+    if (id === null || !store.setHabitActivity(user.id, id, today(), state)) {
+      problem(res, 404, 'No encontramos ese hábito.', '/habitos');
+      return;
+    }
+    res.redirect(303, `/habitos/${id}/editar#estado-habito`);
   }));
 
   app.post('/habitos/:id/editar', withUser((req, res, user) => {
@@ -411,12 +543,78 @@ export function createApp(store: Store, options: AppOptions) {
     res.redirect(303, back);
   }));
 
+  app.get('/metas', withUser((req, res, user) => {
+    const year = req.query.anio ?? today().slice(0, 4);
+    if (typeof year !== 'string' || !yearPattern.test(year)) {
+      problem(res, 400, 'Elige un año de cuatro cifras.', '/metas');
+      return;
+    }
+    res.render('goals', { title: 'Metas anuales', goalsSection: true, year: Number(year), goals: store.goalsFor(user.id, Number(year)) });
+  }));
+
+  app.get('/metas/nueva', withUser((req, res) => {
+    const year = req.query.anio ?? today().slice(0, 4);
+    if (typeof year !== 'string' || !yearPattern.test(year)) {
+      problem(res, 400, 'Elige un año de cuatro cifras.', '/metas');
+      return;
+    }
+    goalFormPage(res, { id: null, title: '', year, unit: '', target: '', milestones: '' });
+  }));
+
+  app.post('/metas', withUser((req, res, user) => saveGoal(res, user.id, req.body, null)));
+
+  app.get('/metas/:id', withGoal((_req, res, user, goal) => showGoal(res, user.id, goal)));
+
+  app.get('/metas/:id/editar', withGoal((_req, res, user, goal) => {
+    goalFormPage(res, {
+      id: goal.id, year: String(goal.year), title: goal.title, unit: goal.unit, target: String(goal.target),
+      milestones: store.goalMilestones(user.id, goal.id).join(', '),
+    });
+  }));
+
+  app.post('/metas/:id/editar', withGoal((req, res, user, goal) => saveGoal(res, user.id, req.body, goal.id)));
+
+  app.post('/metas/:id/progreso', withGoal((req, res, user, goal) => {
+    const amount = wholeNumber(field(req.body, 'amount'));
+    if (amount === null) {
+      showGoal(res, user.id, goal, 'El total debe ser un número entero igual a cero o mayor.');
+      return;
+    }
+    if (!store.setGoalProgress(user.id, goal.id, amount)) {
+      problem(res, 404, 'No encontramos esa meta.', '/metas');
+      return;
+    }
+    res.redirect(303, `/metas/${goal.id}`);
+  }));
+
+  app.post('/metas/:id/habitos', withGoal((req, res, user, goal) => {
+    const habitId = idParam(field(req.body, 'habitId'));
+    if (habitId === null) {
+      problem(res, 400, 'Elige un hábito para vincular.', `/metas/${goal.id}`);
+      return;
+    }
+    if (!store.linkGoalHabit(user.id, goal.id, habitId)) {
+      problem(res, 404, 'No encontramos ese hábito.', `/metas/${goal.id}`);
+      return;
+    }
+    res.redirect(303, `/metas/${goal.id}#habitos-relacionados`);
+  }));
+
+  app.post('/metas/:id/habitos/:habitId/quitar', withGoal((req, res, user, goal) => {
+    const habitId = idParam(req.params.habitId);
+    if (habitId === null || !store.unlinkGoalHabit(user.id, goal.id, habitId)) {
+      problem(res, 404, 'No encontramos ese hábito vinculado.', `/metas/${goal.id}`);
+      return;
+    }
+    res.redirect(303, `/metas/${goal.id}#habitos-relacionados`);
+  }));
+
   app.get('/grupo', withUser((_req, res, user) => {
     const group = store.groupFor(user.id);
     const currentDay = today();
     const friends = store.sharingFriends(user.id).map((friend) => ({
       username: friend.username,
-      progress: weekFor(friend.id, currentDay).total,
+      progress: weekFor(friend.id, currentDay, currentDay).total,
     }));
     res.render('group', { title: 'Mi grupo', group, friends, weekStart: dateLabel(mondayOf(currentDay)) });
   }));

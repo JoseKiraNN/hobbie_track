@@ -1,0 +1,34 @@
+<%- include('partials/header') %>
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">Propósitos de año nuevo</p>
+    <h1>Metas anuales <span class="map-year"><%= year %></span></h1>
+    <p>Elige lo que quieres lograr y celebra los hitos intermedios.</p>
+  </div>
+  <a class="button" href="/metas/nueva?anio=<%= year %>">Nueva meta</a>
+</div>
+
+<form class="date-filter goals-filter" action="/metas" method="get">
+  <div class="stack map-year-field">
+    <label for="goals-year">Año</label>
+    <input id="goals-year" name="anio" type="number" value="<%= year %>" min="1000" max="9999" required>
+  </div>
+  <button class="secondary" type="submit">Ver año</button>
+</form>
+
+<% if (goals.length === 0) { %>
+  <div class="card empty">
+    <h2>No hay metas este año</h2>
+    <p>Por ejemplo, ponte como objetivo leer 20 libros y celebra al llegar a 5, 10 y 15.</p>
+  </div>
+<% } else { %>
+  <div class="habit-grid">
+    <% for (const goal of goals) { %>
+      <article class="card">
+        <h2><a href="/metas/<%= goal.id %>"><%= goal.title %></a></h2>
+        <%- include('partials/goal-progress', { goal }) %>
+      </article>
+    <% } %>
+  </div>
+<% } %>
+<%- include('partials/footer') %>
