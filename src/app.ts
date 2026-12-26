@@ -24,6 +24,7 @@ interface AppOptions {
   origin: URL;
   timeZone: string;
   adminUsername?: string | undefined;
+  behindSharedProxy?: boolean;
   now?: () => Date;
 }
 
@@ -293,6 +294,8 @@ export function createApp(store: Store, options: AppOptions) {
     limit: 20,
     standardHeaders: 'draft-8',
     legacyHeaders: false,
+    // On shared hosting, other accounts can reach the listener and supply forwarding headers.
+    validate: { xForwardedForHeader: !options.behindSharedProxy },
     handler: (_req, res) => problem(res, 429, 'Demasiados intentos. Vuelve a intentarlo más tarde.', '/entrar'),
   });
 

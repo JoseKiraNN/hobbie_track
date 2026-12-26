@@ -2,6 +2,7 @@
 /dist/
 /data/
 /.env
+/dia-a-bit-alwaysdata.tar.gz
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm

@@ -53,4 +53,39 @@ npm run dev
 
 El panel solo muestra nombres de usuario e identificadores; no muestra contraseñas. Las contraseñas se almacenan como hashes no reversibles.
 
-Para usarlo desde distintos equipos se necesita hospedar una única instancia detrás de HTTPS, con almacenamiento persistente y `APP_ORIGIN` configurado con el dominio HTTPS. No se incluye un servicio de alojamiento ni recuperación de contraseña.
+## Publicar en Alwaysdata Free
+
+El plan [Alwaysdata Free](https://www.alwaysdata.com/en/offers/) admite sitios Node.js de uso personal en el dominio `TU_CUENTA.alwaysdata.net`. No necesitas una base de datos externa.
+
+1. **Prepara la versión** desde la carpeta del proyecto en PowerShell. El paquete incluye la app compilada, no tus cuentas ni registros:
+
+   ```powershell
+   npm.cmd run build
+   if ($LASTEXITCODE -eq 0) {
+     tar.exe -czf dia-a-bit-alwaysdata.tar.gz package.json package-lock.json dist public views
+   }
+   ```
+
+2. **Sube el paquete por SFTP** a una carpeta `dia-a-bit` dentro de tu cuenta. Accede por SSH y ejecuta allí:
+
+   ```sh
+   cd "$HOME/dia-a-bit"
+   tar -xzf dia-a-bit-alwaysdata.tar.gz
+   NODEJS_VERSION=24 npm ci --omit=dev
+   ```
+
+3. En **Web → Sites** crea o edita un [sitio Node.js](https://help.alwaysdata.com/en/docs/web-hosting/languages/nodejs/configuration/) para `TU_CUENTA.alwaysdata.net`. Activa **Force HTTPS** en la pestaña SSL. Pega este comando en **Command**, cambiando `TU_CUENTA` por el nombre real en ambos lugares:
+
+   ```sh
+   env NODEJS_VERSION=24 NODE_ENV=production UV_THREADPOOL_SIZE=1 APP_ORIGIN=https://TU_CUENTA.alwaysdata.net node /home/TU_CUENTA/dia-a-bit/dist/index.js --alwaysdata
+   ```
+
+   No fijes `APP_HOST` ni `PORT`: el proceso usa la IP y el puerto del sitio. `UV_THREADPOOL_SIZE=1` evita ejecutar varios cálculos de contraseña en paralelo con la RAM del plan gratuito. Puedes añadir `APP_TIME_ZONE=Europe/Madrid` después de `env` si esa es la zona del grupo.
+
+4. **Comprueba la persistencia:** abre la URL HTTPS, crea una cuenta y registra un hábito. Reinicia el sitio desde el panel de Alwaysdata y verifica que la cuenta y el registro siguen disponibles. Después comparte el enlace y el código del grupo con tus amigos.
+
+El archivo se guarda por defecto en `$HOME/.local/share/ritmo-2027/ritmo.sqlite`. Si usas `APP_DB`, especifica una ruta absoluta y persistente fuera de la carpeta de la app. Para mover tus datos locales, detén primero la app local y sube su archivo SQLite por SFTP a esa ruta privada **antes del primer arranque**. No lo incluyas en el paquete ni sobrescribas una base del servidor que ya tenga datos.
+
+Para actualizar, haz primero una copia de la base de datos con el sitio detenido, reemplaza solo los archivos de la aplicación y vuelve a arrancar el sitio.
+
+En el alojamiento compartido, los intentos de inicio de sesión y registro a través del proxy comparten un límite de 20 cada 15 minutos. Deja `ADMIN_USERNAME` sin configurar hasta haber creado esa cuenta en el servidor o importado tu base: el código del grupo no restringe el registro de cuentas. No hay recuperación automática de contraseña.

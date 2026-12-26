@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, rmdirSync, unlinkSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -6,19 +7,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { createApp } from '../dist/app.js';
 import { Store } from '../dist/store.js';
 
 const testPassword = 'frase-solo-de-prueba';
 
-async function startApp(t) {
+async function startApp(t, options = {}) {
   const store = new Store(':memory:');
   const server = createServer();
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const origin = new URL(`http://127.0.0.1:${server.address().port}`);
   let now = new Date('2027-01-06T12:00:00Z');
-  server.on('request', createApp(store, { origin, timeZone: 'UTC', now: () => now }));
+  server.on('request', createApp(store, { origin, timeZone: 'UTC', now: () => now, ...options }));
   t.after(async () => {
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     store.close();
@@ -472,6 +474,46 @@ test('blocks foreign-origin writes and invalidates the session on logout', async
   await expectStatus(await client.post('/entrar', { username: 'ana', password: 'contraseña-incorrecta' }), 401);
   await expectStatus(await client.post('/entrar', { username: 'ANA', password: testPassword }), 303);
   assert.match(await page(client, '/'), /Hola, ana/);
+});
+
+test('Alwaysdata startup rejects missing network settings, HTTP and temporary or in-app databases', () => {
+  const entry = fileURLToPath(new URL('../dist/index.js', import.meta.url));
+  const env = { ...process.env, IP: '127.0.0.1', HOST: '', PORT: '3000', APP_ORIGIN: 'https://demo.example.test', APP_DB: tmpdir() };
+  const cases = [
+    [{ IP: '' }, /Falta la dirección IP o HOST/],
+    [{ PORT: '' }, /PORT debe ser un puerto/],
+    [{ APP_ORIGIN: '' }, /Configura APP_ORIGIN/],
+    [{ APP_ORIGIN: 'http://127.0.0.1:3000' }, /Se requiere HTTPS/],
+    [{ APP_DB: ':memory:' }, /APP_DB debe ser una ruta absoluta/],
+    [{ APP_DB: fileURLToPath(new URL('../public', import.meta.url)) }, /APP_DB debe estar fuera de la carpeta/],
+  ];
+  for (const [overrides, message] of cases) {
+    const result = spawnSync(process.execPath, [entry, '--alwaysdata'], {
+      env: { ...env, ...overrides }, encoding: 'utf8', timeout: 5000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, message);
+  }
+});
+
+test('uses secure cookies behind the shared HTTPS proxy without using forwarded IPs for the login limit', async (t) => {
+  const publicOrigin = new URL('https://demo.example.test');
+  const { origin } = await startApp(t, { origin: publicOrigin, behindSharedProxy: true });
+  const errors = t.mock.method(console, 'error', () => {});
+  const send = (path, ip, fields) => fetch(new URL(path, origin), {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { origin: publicOrigin.origin, 'x-forwarded-for': ip, 'x-forwarded-proto': 'https' },
+    body: new URLSearchParams(fields),
+  });
+
+  const registration = await expectStatus(await send('/registro', '192.0.2.10', { username: 'ana', password: testPassword }), 303);
+  assert.match(registration.headers.get('set-cookie'), /^__Host-ritmo=.*; HttpOnly; Secure; SameSite=Lax$/);
+
+  const retry = await expectStatus(await send('/entrar', '192.0.2.20', { username: 'ana' }), 401);
+  assert.match(retry.headers.get('ratelimit'), /; r=18;/);
+  assert.deepEqual(errors.mock.calls.map(({ arguments: args }) => args), []);
 });
 
 test('migrates pre-existing schedules and persists goals and habit activity across restarts', () => {
