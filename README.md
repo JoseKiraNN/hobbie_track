@@ -69,10 +69,16 @@ El plan [Alwaysdata Free](https://www.alwaysdata.com/en/offers/) admite sitios N
 2. **Sube el paquete por SFTP** a una carpeta `dia-a-bit` dentro de tu cuenta. Accede por SSH y ejecuta allí:
 
    ```sh
-   cd "$HOME/dia-a-bit"
-   tar -xzf dia-a-bit-alwaysdata.tar.gz
-   NODEJS_VERSION=24 npm ci --omit=dev
+   cd "$HOME/dia-a-bit" && tar -xzf dia-a-bit-alwaysdata.tar.gz
    ```
+
+   Si el paquete ya incluye `node_modules`, no necesitas instalar nada. Si lo generaste en el paso 1, instala las dependencias de producción desde npm público:
+
+   ```sh
+   NODEJS_VERSION=24 npm ci --omit=dev --registry=https://registry.npmjs.org/
+   ```
+
+   El archivo de bloqueo conserva las versiones y sus hashes de integridad sin fijar un registro privado, como Artifactory.
 
 3. En **Web → Sites** crea o edita un [sitio Node.js](https://help.alwaysdata.com/en/docs/web-hosting/languages/nodejs/configuration/) para `TU_CUENTA.alwaysdata.net`. Activa **Force HTTPS** en la pestaña SSL. Pega este comando en **Command**, cambiando `TU_CUENTA` por el nombre real en ambos lugares:
 
