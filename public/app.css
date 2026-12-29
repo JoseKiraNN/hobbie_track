@@ -161,8 +161,13 @@ nav a[aria-current="page"], nav a:hover { color: var(--mint); text-decoration: u
 .habit-plan-form select:not(:has([value="weekly-target"]:checked)) ~ .weekly-target-plan { display: none; }
 .weekly-target-plan { max-width: 25rem; }
 
-.goals-filter, .goal-progress { margin-bottom: 1rem; }
+.goals-filter, .goal-progress, .goal-types { margin-bottom: 1rem; }
 .goal-progress strong { color: var(--mint); }
+.goal-details > :only-child { grid-column: 1 / -1; }
+.goal-check { display: flex; align-items: center; gap: .55rem; overflow-wrap: anywhere; }
+.goal-check input { flex: none; width: 1.2rem; min-height: 1.2rem; accent-color: var(--mint); }
+.goal-steps { min-width: 0; margin: 0; border: 1px solid var(--line); }
+.goal-steps legend { color: var(--muted); }
 .milestone-list, .related-habits { display: grid; gap: .5rem; list-style: none; padding: 0; }
 .milestone-list li, .related-habits li {
   display: flex;
@@ -209,8 +214,8 @@ progress::-moz-progress-bar { background: var(--segments); }
 .stack label { font-weight: 650; }
 .stack label:not(:first-child) { margin-top: .35rem; }
 .stack > button, .stack > .actions { margin-top: .65rem; }
-input, select, button, .button { font: inherit; }
-input, select {
+input, select, textarea, button, .button { font: inherit; }
+input, select, textarea {
   width: 100%;
   min-width: 0;
   min-height: 2.6rem;
@@ -219,6 +224,7 @@ input, select {
   background: var(--well);
   color: var(--ink);
 }
+textarea { resize: vertical; }
 button, .button {
   display: inline-block;
   border: 2px solid var(--gold);

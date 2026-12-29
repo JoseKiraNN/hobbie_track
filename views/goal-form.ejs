@@ -4,20 +4,52 @@
   <h1><%= title %></h1>
   <div class="card">
     <% if (error) { %><p class="notice-error" role="alert"><%= error %></p><% } %>
+    <% if (form.id === null) { %>
+      <p id="goal-kind-label"><strong>Tipo de meta</strong></p>
+      <div class="actions goal-types" role="group" aria-labelledby="goal-kind-label">
+        <% for (const [kind, label] of Object.entries(goalKinds)) { %>
+          <a class="button secondary<%= kind === form.kind ? ' selected' : '' %>"
+            href="/metas/nueva?anio=<%= encodeURIComponent(form.year) %>&amp;tipo=<%= kind %>"
+            <%= kind === form.kind ? 'aria-current=page' : '' %>><%= label %></a>
+        <% } %>
+      </div>
+    <% } else { %>
+      <p class="badge"><%= goalKinds[form.kind] %></p>
+    <% } %>
     <form class="stack" action="<%= form.id === null ? '/metas' : `/metas/${form.id}/editar` %>" method="post">
+      <% if (form.id === null) { %><input type="hidden" name="kind" value="<%= form.kind %>"><% } %>
       <label for="goal-title">¿Qué quieres lograr?</label>
-      <input id="goal-title" name="title" maxlength="80" placeholder="Ej. Leer más" value="<%= form.title %>" required>
+      <input id="goal-title" name="title" maxlength="80" value="<%= form.title %>" required
+        placeholder="<%= form.kind === 'simple' ? 'Ej. Viajar a Colombia' : form.kind === 'checklist' ? 'Ej. Graduarme' : 'Ej. Leer más' %>">
       <label for="goal-year">Año</label>
       <input id="goal-year" name="year" type="number" value="<%= form.year %>" min="1000" max="9999" required>
-      <label for="goal-target">Cantidad objetivo</label>
-      <input id="goal-target" name="target" type="number" min="1" max="<%= maxGoalAmount %>" step="1"
-        placeholder="Ej. 20" value="<%= form.target %>" required>
-      <label for="goal-unit">Unidad</label>
-      <input id="goal-unit" name="unit" maxlength="24" placeholder="Ej. libros" value="<%= form.unit %>" required>
-      <label for="goal-milestones">Hitos intermedios (opcional)</label>
-      <input id="goal-milestones" name="milestones" maxlength="140" placeholder="Ej. 5, 10, 15"
-        value="<%= form.milestones %>" aria-describedby="goal-milestones-hint">
-      <small id="goal-milestones-hint">Se alcanzan automáticamente al llegar a esas cantidades. Sepáralas por comas.</small>
+      <% if (form.kind === 'numeric') { %>
+        <label for="goal-target">Cantidad objetivo</label>
+        <input id="goal-target" name="target" type="number" min="1" max="<%= maxGoalAmount %>" step="1"
+          placeholder="Ej. 20" value="<%= form.target %>" required>
+        <label for="goal-unit">Unidad</label>
+        <input id="goal-unit" name="unit" maxlength="24" placeholder="Ej. libros" value="<%= form.unit %>" required>
+        <label for="goal-milestones">Hitos intermedios (opcional)</label>
+        <input id="goal-milestones" name="milestones" maxlength="140" placeholder="Ej. 5, 10, 15"
+          value="<%= form.milestones %>" aria-describedby="goal-milestones-hint">
+        <small id="goal-milestones-hint">Se alcanzan automáticamente al llegar a esas cantidades. Sepáralas por comas.</small>
+      <% } else if (form.kind === 'simple') { %>
+        <p class="muted">Podrás marcar esta meta como cumplida cuando la logres.</p>
+      <% } else { %>
+        <% if (form.id !== null) { %>
+          <input type="hidden" name="stepIds" value="<%= form.steps.map((step) => step.id).join(',') %>">
+          <small>Para quitar un paso, borra su texto y guarda los cambios.</small>
+          <% for (const [index, step] of form.steps.entries()) { %>
+            <label for="goal-step-<%= step.id %>">Paso <%= index + 1 %></label>
+            <input id="goal-step-<%= step.id %>" name="step-<%= step.id %>" maxlength="<%= maxGoalStepLength %>" value="<%= step.title %>">
+          <% } %>
+        <% } %>
+        <label for="goal-new-steps"><%= form.id === null ? 'Pasos de la meta' : 'Añadir pasos (opcional)' %></label>
+        <textarea id="goal-new-steps" name="newSteps" rows="3" aria-describedby="goal-steps-hint"
+          placeholder="Terminar exámenes&#10;Hacer la tesis&#10;Ir a la ceremonia"
+          <%= form.id === null ? 'required' : '' %>><%= form.newSteps %></textarea>
+        <small id="goal-steps-hint">Escribe un paso por línea. Puedes guardar hasta <%= maxGoalSteps %> pasos en total.</small>
+      <% } %>
       <div class="actions">
         <button type="submit">Guardar meta</button>
         <a href="<%= form.id === null ? '/metas' : `/metas/${form.id}` %>">Cancelar</a>

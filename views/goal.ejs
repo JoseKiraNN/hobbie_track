@@ -8,39 +8,59 @@
   <a class="button secondary" href="/metas/<%= goal.id %>/editar">Editar meta</a>
 </div>
 
-<div class="habit-grid">
+<div class="habit-grid goal-details">
   <section class="card" aria-labelledby="goal-progress">
     <h2 id="goal-progress">Progreso de la meta</h2>
     <%- include('partials/goal-progress', { goal }) %>
     <% if (error) { %><p class="notice-error" role="alert"><%= error %></p><% } %>
     <form class="stack" action="/metas/<%= goal.id %>/progreso" method="post">
-      <label for="goal-amount">Total conseguido (<%= goal.unit %>)</label>
-      <input id="goal-amount" name="amount" type="number" min="0" max="<%= maxGoalAmount %>" step="1"
-        value="<%= goal.amount %>" aria-describedby="goal-amount-hint" required>
-      <small id="goal-amount-hint">Escribe el total que llevas, no solo lo que quieres añadir.</small>
+      <% if (goal.kind === 'numeric') { %>
+        <label for="goal-amount">Total conseguido (<%= goal.unit %>)</label>
+        <input id="goal-amount" name="amount" type="number" min="0" max="<%= maxGoalAmount %>" step="1"
+          value="<%= goal.amount %>" aria-describedby="goal-amount-hint" required>
+        <small id="goal-amount-hint">Escribe el total que llevas, no solo lo que quieres añadir.</small>
+      <% } else if (goal.kind === 'simple') { %>
+        <input type="hidden" name="done" value="0">
+        <label class="goal-check">
+          <input type="checkbox" name="done" value="1" <%= goal.amount === 1 ? 'checked' : '' %>> Meta cumplida
+        </label>
+      <% } else { %>
+        <input type="hidden" name="stepIds" value="<%= steps.map((step) => step.id).join(',') %>">
+        <fieldset class="goal-steps stack">
+          <legend>Pasos de la meta</legend>
+          <% for (const step of steps) { %>
+            <label class="goal-check">
+              <input type="checkbox" name="done" value="<%= step.id %>" <%= step.done ? 'checked' : '' %>>
+              <span><%= step.title %></span>
+            </label>
+          <% } %>
+        </fieldset>
+      <% } %>
       <button type="submit">Guardar avance</button>
     </form>
   </section>
-  <section class="card" aria-labelledby="goal-stages">
-    <h2 id="goal-stages">Hitos</h2>
-    <% if (milestones.length) { %>
-      <ol class="milestone-list">
-        <% for (const threshold of milestones) { %>
-          <li data-reached="<%= goal.amount >= threshold %>">
-            <strong><%= threshold %> <%= goal.unit %></strong>
-            <span><%= goal.amount >= threshold ? 'Alcanzado' : 'Pendiente' %></span>
-          </li>
-        <% } %>
-      </ol>
-    <% } else { %>
-      <p>Puedes añadir hitos intermedios al editar tu meta.</p>
-    <% } %>
-  </section>
+  <% if (goal.kind === 'numeric') { %>
+    <section class="card" aria-labelledby="goal-stages">
+      <h2 id="goal-stages">Hitos</h2>
+      <% if (milestones.length) { %>
+        <ol class="milestone-list">
+          <% for (const threshold of milestones) { %>
+            <li data-reached="<%= goal.amount >= threshold %>">
+              <strong><%= threshold %> <%= goal.unit %></strong>
+              <span><%= goal.amount >= threshold ? 'Alcanzado' : 'Pendiente' %></span>
+            </li>
+          <% } %>
+        </ol>
+      <% } else { %>
+        <p>Puedes añadir hitos intermedios al editar tu meta.</p>
+      <% } %>
+    </section>
+  <% } %>
 </div>
 
 <section class="card habit-management" id="habitos-relacionados" aria-labelledby="related-title">
   <h2 id="related-title">Hábitos relacionados</h2>
-  <p>Son rutinas que te ayudan a alcanzar la meta. Registrar esos hábitos no cambia el total de esta meta.</p>
+  <p>Son rutinas que te ayudan a alcanzar la meta. Registrar esos hábitos no cambia su avance.</p>
   <% if (related.length) { %>
     <ul class="related-habits">
       <% for (const habit of related) { %>

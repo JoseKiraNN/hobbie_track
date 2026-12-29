@@ -5,8 +5,8 @@ import type { ErrorRequestHandler, Request, Response } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
 import { hashPassword, randomToken, tokenHash, verifyPassword } from './security.ts';
-import { maxGoalAmount } from './store.ts';
-import type { Goal, Store, User } from './store.ts';
+import { isGoalKind, maxGoalAmount } from './store.ts';
+import type { Goal, GoalKind, GoalPlan, GoalStep, Store, User } from './store.ts';
 import {
   activityLabels, activityLookup, addDays, allWeekdays, cadenceLabels, calendarDayIn, dateLabel, habitLabel, isActivity,
   isCadence, isCalendarDay, isScheduledOn, isStatus, mondayOf, nextMonday, statusLabels, summarizeWeek, weekdays,
@@ -18,7 +18,10 @@ type AppRequest = Request<Request['params'], unknown, unknown>;
 type AppResponse = Response<unknown, { user: User | null }>;
 type AuthPage = 'entrar' | 'registro';
 type HabitForm = { id: number | null; title: string; cadence: string; days: number[]; weeklyTarget: string };
-type GoalForm = { id: number | null; title: string; year: string; unit: string; target: string; milestones: string };
+type GoalForm = {
+  id: number | null; kind: GoalKind; title: string; year: string; unit: string; target: string; milestones: string;
+  newSteps: string; steps: Array<Pick<GoalStep, 'id' | 'title'>>;
+};
 
 interface AppOptions {
   origin: URL;
@@ -36,6 +39,9 @@ const passwordLength = { min: 6, max: 128 };
 const sessionPattern = /^[A-Za-z0-9_-]{43}$/;
 const invitePattern = /^[A-Za-z0-9_-]{24}$/;
 const yearPattern = /^[1-9]\d{3}$/;
+const goalKinds = { numeric: 'Cuantificable', simple: 'Una casilla', checklist: 'Lista de pasos' } satisfies Record<GoalKind, string>;
+const maxGoalSteps = 12;
+const maxGoalStepLength = 80;
 const habitModes = { ...cadenceLabels, weekdays: 'Días concretos', 'weekly-target': 'Varias veces por semana' } as const;
 const habitTemplates: ReadonlyArray<{ key: string; title: string; cadence: Cadence }> = [
   { key: 'leer', title: 'Leer 10 páginas', cadence: 'daily' },
@@ -117,7 +123,7 @@ function authPage(res: AppResponse, page: AuthPage, username = '', error: string
 function goalFormPage(res: AppResponse, form: GoalForm, error: string | null = null): void {
   res.status(error ? 400 : 200).render('goal-form', {
     title: form.id === null ? 'Nueva meta anual' : 'Editar meta anual',
-    goalsSection: true, form, maxGoalAmount,
+    goalsSection: true, form, goalKinds, maxGoalAmount, maxGoalSteps, maxGoalStepLength,
     error,
   });
 }
@@ -210,32 +216,69 @@ export function createApp(store: Store, options: AppOptions) {
     const linked = store.goalHabitIds(userId, goal.id);
     res.status(error ? 400 : 200).render('goal', {
       title: goal.title, goalsSection: true, goal, maxGoalAmount, error,
-      milestones: store.goalMilestones(userId, goal.id),
+      milestones: goal.kind === 'numeric' ? store.goalMilestones(userId, goal.id) : [],
+      steps: goal.kind === 'checklist' ? store.goalSteps(userId, goal.id) : [],
       related: habits.filter((habit) => linked.has(habit.id)),
       available: habits.filter((habit) => !linked.has(habit.id)),
     });
   }
 
-  function saveGoal(res: AppResponse, userId: number, body: unknown, id: number | null): void {
+  function saveGoal(res: AppResponse, userId: number, body: unknown, goal: Goal | null): void {
+    const id = goal?.id ?? null;
+    const requestedKind = formValue(body, 'kind');
+    const kind = goal?.kind ?? (requestedKind === undefined ? 'numeric' : requestedKind);
+    if (!isGoalKind(kind) || (requestedKind !== undefined && requestedKind !== kind)) {
+      problem(res, 400, 'Elige un tipo de meta válido. El tipo no se puede cambiar al editar.', id === null ? '/metas/nueva' : `/metas/${id}/editar`);
+      return;
+    }
+    const previousSteps = id !== null && kind === 'checklist' ? store.goalSteps(userId, id) : [];
     const form: GoalForm = {
-      id, title: field(body, 'title').trim(), year: field(body, 'year'), unit: field(body, 'unit').trim(),
+      id, kind, title: field(body, 'title').trim(), year: field(body, 'year'), unit: field(body, 'unit').trim(),
       target: field(body, 'target'), milestones: field(body, 'milestones').trim(),
+      newSteps: field(body, 'newSteps'),
+      steps: previousSteps.map((step) => ({ id: step.id, title: field(body, `step-${step.id}`).trim() })),
     };
-    const target = wholeNumber(form.target);
-    if (!form.title || form.title.length > 80 || !form.unit || form.unit.length > 24
-      || !yearPattern.test(form.year) || target === null || target < 1) {
-      goalFormPage(res, form, 'Escribe un nombre, un año de cuatro cifras, una unidad y un objetivo entero mayor que cero.');
+    if (kind === 'checklist' && id !== null && (
+      field(body, 'stepIds') !== previousSteps.map((step) => step.id).join(',')
+      || previousSteps.some((step) => typeof formValue(body, `step-${step.id}`) !== 'string')
+    )) {
+      goalFormPage(res, { ...form, steps: previousSteps }, 'No se guardaron los cambios en los pasos. Revisa la lista e inténtalo de nuevo.');
       return;
     }
-    const thresholds = form.milestones ? form.milestones.split(',').map((part) => wholeNumber(part.trim())) : [];
-    if (thresholds.length > 12 || thresholds.some((value) => value === null || value < 1 || value >= target)
-      || new Set(thresholds).size !== thresholds.length) {
-      goalFormPage(res, form, 'Escribe hasta 12 hitos distintos, separados por comas. Cada hito debe ser un entero menor que el objetivo y mayor que cero.');
+    if (!form.title || form.title.length > 80 || !yearPattern.test(form.year)) {
+      goalFormPage(res, form, 'Escribe un nombre de hasta 80 caracteres y un año de cuatro cifras.');
       return;
     }
-    const goalId = store.saveGoal(userId, id, {
-      title: form.title, year: Number(form.year), unit: form.unit, target,
-    }, thresholds.filter((value) => value !== null));
+    const details = { title: form.title, year: Number(form.year) };
+    let plan: GoalPlan;
+    if (kind === 'numeric') {
+      const target = wholeNumber(form.target);
+      if (!form.unit || form.unit.length > 24 || target === null || target < 1) {
+        goalFormPage(res, form, 'Escribe una unidad de hasta 24 caracteres y un objetivo entero mayor que cero.');
+        return;
+      }
+      const thresholds = form.milestones ? form.milestones.split(',').map((part) => wholeNumber(part.trim())) : [];
+      if (!thresholds.every((value) => value !== null) || thresholds.some((value) => value < 1 || value >= target)
+        || thresholds.length > 12 || new Set(thresholds).size !== thresholds.length) {
+        goalFormPage(res, form, 'Escribe hasta 12 hitos distintos, separados por comas. Cada hito debe ser un entero menor que el objetivo y mayor que cero.');
+        return;
+      }
+      plan = { ...details, kind, unit: form.unit, target, milestones: thresholds };
+    } else if (kind === 'simple') {
+      plan = { ...details, kind };
+    } else {
+      const rawNewSteps = formValue(body, 'newSteps');
+      const newSteps = form.newSteps.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      const steps = [...form.steps, ...newSteps.map((title) => ({ id: null, title }))];
+      const count = steps.filter((step) => step.title).length;
+      if ((rawNewSteps !== undefined && typeof rawNewSteps !== 'string') || count < 1 || count > maxGoalSteps
+        || steps.some((step) => step.title.length > maxGoalStepLength)) {
+        goalFormPage(res, form, `Escribe entre 1 y ${maxGoalSteps} pasos, con un máximo de ${maxGoalStepLength} caracteres por paso.`);
+        return;
+      }
+      plan = { ...details, kind, steps };
+    }
+    const goalId = store.saveGoal(userId, id, plan);
     if (goalId === null) {
       problem(res, 404, 'No encontramos esa meta.', '/metas');
       return;
@@ -281,6 +324,7 @@ export function createApp(store: Store, options: AppOptions) {
     }
     next();
   });
+  app.use('/metas', express.urlencoded({ extended: false, limit: '16kb', parameterLimit: maxGoalSteps + 4 }));
   app.use(express.urlencoded({ extended: false, limit: '8kb', parameterLimit: 12 }));
   app.use(cookieParser());
   app.use((req: AppRequest, res: AppResponse, next) => {
@@ -561,7 +605,12 @@ export function createApp(store: Store, options: AppOptions) {
       problem(res, 400, 'Elige un año de cuatro cifras.', '/metas');
       return;
     }
-    goalFormPage(res, { id: null, title: '', year, unit: '', target: '', milestones: '' });
+    const kind = req.query.tipo ?? 'numeric';
+    if (!isGoalKind(kind)) {
+      problem(res, 400, 'Elige un tipo de meta válido.', '/metas/nueva');
+      return;
+    }
+    goalFormPage(res, { id: null, kind, title: '', year, unit: '', target: '', milestones: '', newSteps: '', steps: [] });
   }));
 
   app.post('/metas', withUser((req, res, user) => saveGoal(res, user.id, req.body, null)));
@@ -570,20 +619,48 @@ export function createApp(store: Store, options: AppOptions) {
 
   app.get('/metas/:id/editar', withGoal((_req, res, user, goal) => {
     goalFormPage(res, {
-      id: goal.id, year: String(goal.year), title: goal.title, unit: goal.unit, target: String(goal.target),
-      milestones: store.goalMilestones(user.id, goal.id).join(', '),
+      id: goal.id, kind: goal.kind, year: String(goal.year), title: goal.title,
+      unit: goal.kind === 'numeric' ? goal.unit : '', target: String(goal.target),
+      milestones: goal.kind === 'numeric' ? store.goalMilestones(user.id, goal.id).join(', ') : '',
+      newSteps: '', steps: goal.kind === 'checklist' ? store.goalSteps(user.id, goal.id) : [],
     });
   }));
 
-  app.post('/metas/:id/editar', withGoal((req, res, user, goal) => saveGoal(res, user.id, req.body, goal.id)));
+  app.post('/metas/:id/editar', withGoal((req, res, user, goal) => saveGoal(res, user.id, req.body, goal)));
 
   app.post('/metas/:id/progreso', withGoal((req, res, user, goal) => {
-    const amount = wholeNumber(field(req.body, 'amount'));
-    if (amount === null) {
-      showGoal(res, user.id, goal, 'El total debe ser un número entero igual a cero o mayor.');
-      return;
+    let saved: boolean;
+    if (goal.kind === 'numeric') {
+      const amount = wholeNumber(field(req.body, 'amount'));
+      if (amount === null) {
+        showGoal(res, user.id, goal, 'El total debe ser un número entero igual a cero o mayor.');
+        return;
+      }
+      saved = store.setGoalProgress(user.id, goal.id, amount);
+    } else if (goal.kind === 'simple') {
+      const done = formValue(req.body, 'done');
+      const checked = Array.isArray(done) && done.length === 2 && done[0] === '0' && done[1] === '1';
+      if (done !== '0' && !checked) {
+        showGoal(res, user.id, goal, 'No se pudo guardar el estado de la casilla. Inténtalo de nuevo.');
+        return;
+      }
+      saved = store.setGoalCompletion(user.id, goal.id, checked);
+    } else {
+      const raw = formValue(req.body, 'done');
+      const checked = (Array.isArray(raw) ? raw : raw === undefined ? [] : [raw]).map(idParam);
+      const stepIds = field(req.body, 'stepIds').split(',').map(idParam);
+      if (!stepIds.every((id) => id !== null) || !checked.every((id) => id !== null)
+        || new Set(checked).size !== checked.length || checked.some((id) => !stepIds.includes(id))) {
+        showGoal(res, user.id, goal, 'No se pudieron guardar las casillas. Revisa los pasos e inténtalo de nuevo.');
+        return;
+      }
+      saved = store.setGoalStepsProgress(user.id, goal.id, stepIds, new Set(checked));
+      if (!saved) {
+        problem(res, 409, 'La lista de pasos cambió. Abre de nuevo la meta antes de guardar el avance.', `/metas/${goal.id}`);
+        return;
+      }
     }
-    if (!store.setGoalProgress(user.id, goal.id, amount)) {
+    if (!saved) {
       problem(res, 404, 'No encontramos esa meta.', '/metas');
       return;
     }

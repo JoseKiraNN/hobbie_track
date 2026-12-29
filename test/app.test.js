@@ -442,6 +442,99 @@ test('tracks annual milestones separately from owned, optionally linked habits',
   assert.match(await page(owner, goal), /Visitar la biblioteca/);
 });
 
+test('marks and unmarks an annual goal with one checkbox and preserves completion when edited', async (t) => {
+  const { origin } = await startApp(t);
+  const client = browser(origin);
+  await register(client, 'ana');
+  const form = await page(client, '/metas/nueva?anio=2027&tipo=simple');
+  assert.match(form, /name="kind" value="simple"/);
+  assert.doesNotMatch(form, /name="target"|name="unit"|name="milestones"/);
+
+  const input = { year: '2027', title: 'Viajar a Colombia' };
+  const created = await expectStatus(await client.post('/metas', { ...input, kind: 'simple' }), 303);
+  const goal = created.headers.get('location');
+  assert.match(await page(client, goal), /<strong>Pendiente<\/strong>[\s\S]*type="checkbox" name="done"/);
+  await expectStatus(await client.post(`${goal}/progreso`, [['done', '0'], ['done', '1']]), 303);
+  assert.match(await page(client, '/metas'), /Viajar a Colombia[\s\S]*<strong>Meta alcanzada<\/strong>/);
+
+  await expectStatus(await client.post(`${goal}/editar`, { ...input, kind: 'numeric' }), 400);
+  await expectStatus(await client.post(`${goal}/editar`, { ...input, title: 'Visitar Colombia' }), 303);
+  await expectStatus(await client.post(`${goal}/progreso`, { amount: '0' }), 400);
+  assert.match(await page(client, goal), /Visitar Colombia[\s\S]*type="checkbox" name="done" value="1" checked/);
+  await expectStatus(await client.post(`${goal}/progreso`, { done: '0' }), 303);
+  assert.match(await page(client, '/metas'), /Visitar Colombia[\s\S]*<strong>Pendiente<\/strong>/);
+});
+
+test('completes checklist goals only after every step is checked and preserves checked steps when edited', async (t) => {
+  const { origin } = await startApp(t);
+  const owner = browser(origin);
+  const other = browser(origin);
+  await register(owner, 'ana');
+  await register(other, 'leo');
+
+  const input = { year: '2027', title: 'Graduarme' };
+  const created = await expectStatus(await owner.post('/metas', {
+    ...input, kind: 'checklist', newSteps: 'Terminar exámenes\r\nHacer la tesis\r\n\r\nIr a la ceremonia',
+  }), 303);
+  const goal = created.headers.get('location');
+  const initial = await page(owner, goal);
+  assert.match(initial, /<strong>0 de 3 pasos<\/strong>/);
+  const stepIds = /name="stepIds" value="(\d+(?:,\d+){2})"/.exec(initial)?.[1];
+  assert.ok(stepIds);
+  const [exams, thesis, ceremony] = stepIds.split(',');
+  const checked = (...ids) => [['stepIds', stepIds], ...ids.map((id) => ['done', id])];
+
+  await expectStatus(await other.get(goal), 404);
+  await expectStatus(await other.post(`${goal}/progreso`, checked(exams)), 404);
+  await expectStatus(await owner.post(`${goal}/progreso`, checked('999999')), 400);
+  await expectStatus(await owner.post(`${goal}/progreso`, checked(exams)), 303);
+  const partial = await page(owner, '/metas');
+  assert.match(partial, /Graduarme[\s\S]*<strong>1 de 3 pasos<\/strong>/);
+  assert.doesNotMatch(partial, /Meta alcanzada/);
+
+  await expectStatus(await owner.post(`${goal}/progreso`, checked(exams, thesis, ceremony)), 303);
+  assert.match(await page(owner, goal), /<strong>3 de 3 pasos<\/strong> · Meta alcanzada/);
+  await expectStatus(await owner.post(`${goal}/progreso`, checked(exams)), 303);
+  await expectStatus(await owner.post(`${goal}/editar`, {
+    ...input, stepIds, [`step-${exams}`]: 'Presentar exámenes', [`step-${thesis}`]: 'Hacer la tesis',
+    [`step-${ceremony}`]: '', newSteps: 'Recoger el diploma',
+  }), 303);
+  await expectStatus(await owner.post(`${goal}/progreso`, checked(thesis)), 409);
+  const edited = await page(owner, goal);
+  assert.match(edited, /<strong>1 de 3 pasos<\/strong>/);
+  assert.match(edited, new RegExp(`value="${exams}" checked>\\s*<span>Presentar exámenes</span>`));
+  assert.match(edited, /Recoger el diploma/);
+  assert.doesNotMatch(edited, /Ir a la ceremonia|Meta alcanzada/);
+});
+
+test('validates checklist steps and accepts edits at the full step and title limits', async (t) => {
+  const { origin } = await startApp(t);
+  const client = browser(origin);
+  await register(client, 'ana');
+  const input = { year: '2027', title: '一'.repeat(80), kind: 'checklist' };
+  const steps = Array.from({ length: 12 }, (_, index) => `${'日'.repeat(78)}${String(index).padStart(2, '0')}`);
+  for (const newSteps of [' \r\n ', '日'.repeat(81), [...steps, 'Otro paso'].join('\r\n')]) {
+    const invalid = await expectStatus(await client.post('/metas', { ...input, newSteps }), 400);
+    assert.match(await invalid.text(), /Escribe entre 1 y 12 pasos/);
+  }
+  const created = await expectStatus(await client.post('/metas', { ...input, newSteps: steps.join('\r\n') }), 303);
+  const goal = created.headers.get('location');
+  const edit = await page(client, `${goal}/editar`);
+  const stepIds = /name="stepIds" value="([\d,]+)"/.exec(edit)?.[1];
+  assert.ok(stepIds);
+  const ids = stepIds.split(',');
+  assert.equal(ids.length, steps.length);
+
+  const draft = { title: input.title, year: input.year, stepIds, newSteps: '' };
+  await expectStatus(await client.post(`${goal}/editar`, {
+    ...draft, ...Object.fromEntries(ids.map((id) => [`step-${id}`, ''])),
+  }), 400);
+  await expectStatus(await client.post(`${goal}/editar`, {
+    ...draft, ...Object.fromEntries(ids.map((id, index) => [`step-${id}`, steps[index]])),
+  }), 303);
+  assert.match(await page(client, goal), /<strong>0 de 12 pasos<\/strong>/);
+});
+
 test('rejects shorter passwords and accepts six-character passwords at registration and login', async (t) => {
   const { origin } = await startApp(t);
   const client = browser(origin);
@@ -545,7 +638,7 @@ test('migrates pre-existing schedules and persists goals and habit activity acro
     let goalId;
     try {
       assert.equal(migrated.setHabitActivity(1, 2, '2027-01-08', 'archived'), true);
-      goalId = migrated.saveGoal(1, null, { year: 2027, title: 'Leer libros', unit: 'libros', target: 20 }, [5, 10]);
+      goalId = migrated.saveGoal(1, null, { kind: 'numeric', year: 2027, title: 'Leer libros', unit: 'libros', target: 20, milestones: [5, 10] });
       assert.equal(migrated.linkGoalHabit(1, goalId, 2), true);
       assert.equal(migrated.setGoalProgress(1, goalId, 5), true);
     } finally {
@@ -565,6 +658,73 @@ test('migrates pre-existing schedules and persists goals and habit activity acro
       assert.equal(reopened.goalFor(1, goalId).amount, 5);
       assert.deepEqual(reopened.goalMilestones(1, goalId), [5, 10]);
       assert.deepEqual(reopened.goalHabitIds(1, goalId), new Set([2]));
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    unlinkSync(file);
+    rmdirSync(folder);
+  }
+});
+
+test('migrates existing version-1 goals and keeps new goal states across a restart', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'ritmo-goals-'));
+  const file = join(folder, 'test.sqlite');
+  try {
+    const legacy = new DatabaseSync(file);
+    try {
+      legacy.exec(`
+        CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_digest TEXT NOT NULL) STRICT;
+        CREATE TABLE habits (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), title TEXT NOT NULL, starts_on TEXT NOT NULL) STRICT;
+        CREATE TABLE goals (
+          id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), year INTEGER NOT NULL,
+          title TEXT NOT NULL, unit TEXT NOT NULL, target INTEGER NOT NULL, amount INTEGER NOT NULL DEFAULT 0
+        ) STRICT;
+        CREATE TABLE goal_milestones (
+          goal_id INTEGER NOT NULL REFERENCES goals(id), threshold INTEGER NOT NULL, PRIMARY KEY (goal_id, threshold)
+        ) STRICT;
+        CREATE TABLE goal_habits (
+          goal_id INTEGER NOT NULL REFERENCES goals(id), habit_id INTEGER NOT NULL REFERENCES habits(id), PRIMARY KEY (goal_id, habit_id)
+        ) STRICT;
+        INSERT INTO users VALUES (1, 'ana', 'unused-in-storage-test');
+        INSERT INTO habits VALUES (2, 1, 'Leer', '2027-01-06');
+        INSERT INTO goals VALUES (9, 1, 2027, 'Leer libros', 'libros', 20, 7);
+        INSERT INTO goal_milestones VALUES (9, 5), (9, 10);
+        INSERT INTO goal_habits VALUES (9, 2);
+        PRAGMA user_version = 1;
+      `);
+    } finally {
+      legacy.close();
+    }
+
+    const migrated = new Store(file);
+    let tripId;
+    let checklistId;
+    try {
+      tripId = migrated.saveGoal(1, null, { kind: 'simple', year: 2027, title: 'Viajar a Colombia' });
+      assert.equal(migrated.setGoalCompletion(1, tripId, true), true);
+      checklistId = migrated.saveGoal(1, null, {
+        kind: 'checklist', year: 2027, title: 'Graduarme',
+        steps: [{ id: null, title: 'Terminar exámenes' }, { id: null, title: 'Hacer la tesis' }],
+      });
+      const ids = migrated.goalSteps(1, checklistId).map((step) => step.id);
+      assert.equal(migrated.setGoalStepsProgress(1, checklistId, ids, new Set([ids[0]])), true);
+    } finally {
+      migrated.close();
+    }
+
+    const reopened = new Store(file);
+    try {
+      assert.deepEqual(reopened.goalFor(1, 9), {
+        id: 9, year: 2027, title: 'Leer libros', kind: 'numeric', unit: 'libros', target: 20, amount: 7,
+      });
+      assert.deepEqual(reopened.goalMilestones(1, 9), [5, 10]);
+      assert.deepEqual(reopened.goalHabitIds(1, 9), new Set([2]));
+      assert.equal(reopened.goalFor(1, tripId).amount, 1);
+      assert.equal(reopened.goalFor(1, checklistId).amount, 1);
+      assert.deepEqual(reopened.goalSteps(1, checklistId).map(({ title, done }) => ({ title, done })), [
+        { title: 'Terminar exámenes', done: true }, { title: 'Hacer la tesis', done: false },
+      ]);
     } finally {
       reopened.close();
     }

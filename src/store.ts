@@ -10,16 +10,33 @@ export interface User {
 
 export const maxGoalAmount = 999_999_999;
 
-export interface GoalPlan {
+interface GoalDetails {
   year: number;
   title: string;
-  unit: string;
-  target: number;
 }
 
-export interface Goal extends GoalPlan {
+export type GoalKind = 'numeric' | 'simple' | 'checklist';
+
+export function isGoalKind(value: unknown): value is GoalKind {
+  return value === 'numeric' || value === 'simple' || value === 'checklist';
+}
+
+export type GoalPlan = GoalDetails & (
+  | { kind: 'numeric'; unit: string; target: number; milestones: readonly number[] }
+  | { kind: 'simple' }
+  | { kind: 'checklist'; steps: ReadonlyArray<{ id: number | null; title: string }> }
+);
+
+export type Goal = GoalDetails & {
   id: number;
   amount: number;
+  target: number;
+} & ({ kind: 'numeric'; unit: string } | { kind: 'simple' | 'checklist' });
+
+export interface GoalStep {
+  id: number;
+  title: string;
+  done: boolean;
 }
 
 const schema = `
@@ -118,7 +135,13 @@ const schema = `
 `;
 
 const habitColumns = 'h.id, h.title, h.starts_on, s.cadence, s.day_mask, s.weekly_target';
-const goalColumns = 'id, year, title, unit, target, amount';
+const goalColumns = `
+  id, year, title, kind, unit,
+  CASE WHEN kind = 'checklist' THEN (SELECT COUNT(*) FROM goal_steps WHERE goal_id = goals.id)
+    ELSE target END AS target,
+  CASE WHEN kind = 'checklist' THEN (SELECT COUNT(*) FROM goal_steps WHERE goal_id = goals.id AND done = 1)
+    ELSE amount END AS amount
+`;
 
 const scheduledHabits = `
   SELECT ${habitColumns}
@@ -164,10 +187,13 @@ function activity(row: Row): Activity {
 }
 
 function goal(row: Row): Goal {
-  return {
-    id: integer(row, 'id'), year: integer(row, 'year'), title: text(row, 'title'), unit: text(row, 'unit'),
+  const kind = text(row, 'kind');
+  if (!isGoalKind(kind)) throw new Error('Invalid stored goal kind');
+  const details = {
+    id: integer(row, 'id'), year: integer(row, 'year'), title: text(row, 'title'),
     target: integer(row, 'target'), amount: integer(row, 'amount'),
   };
+  return kind === 'numeric' ? { ...details, kind, unit: text(row, 'unit') } : { ...details, kind };
 }
 
 function checkIn(row: Row): CheckIn {
@@ -187,13 +213,28 @@ export class Store {
         this.#db.exec(schema);
         const version = this.#db.prepare('PRAGMA user_version').get();
         if (!version) throw new Error('Missing database version');
-        if (integer(version, 'user_version') === 0) {
+        const current = integer(version, 'user_version');
+        if (current === 0) {
           this.#db.exec(`
             ALTER TABLE habit_schedules ADD COLUMN day_mask INTEGER NOT NULL DEFAULT ${allWeekdays}
               CHECK (day_mask BETWEEN 1 AND ${allWeekdays});
             ALTER TABLE habit_schedules ADD COLUMN weekly_target INTEGER
               CHECK (weekly_target IS NULL OR (cadence = 'daily' AND day_mask = ${allWeekdays} AND weekly_target BETWEEN 1 AND 7));
             PRAGMA user_version = 1;
+          `);
+        }
+        if (current < 2) {
+          this.#db.exec(`
+            ALTER TABLE goals ADD COLUMN kind TEXT NOT NULL DEFAULT 'numeric'
+              CHECK (kind IN ('numeric', 'simple', 'checklist'));
+            CREATE TABLE goal_steps (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              goal_id INTEGER NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+              title TEXT NOT NULL,
+              done INTEGER NOT NULL DEFAULT 0 CHECK (done IN (0, 1))
+            ) STRICT;
+            CREATE INDEX goal_steps_goal ON goal_steps(goal_id);
+            PRAGMA user_version = 2;
           `);
         }
       });
@@ -418,22 +459,38 @@ export class Store {
     return row && goal(row);
   }
 
-  saveGoal(userId: number, id: number | null, plan: GoalPlan, milestones: readonly number[]): number | null {
+  saveGoal(userId: number, id: number | null, plan: GoalPlan): number | null {
     return this.#transaction(() => {
-      const { year, title, unit, target } = plan;
+      const { year, title, kind } = plan;
+      const unit = kind === 'numeric' ? plan.unit : '';
+      const target = kind === 'numeric' ? plan.target : 1;
       const row = id === null
-        ? this.#db.prepare('INSERT INTO goals (user_id, year, title, unit, target) VALUES (?, ?, ?, ?, ?) RETURNING id')
-          .get(userId, year, title, unit, target)
-        : this.#db.prepare('UPDATE goals SET year = ?, title = ?, unit = ?, target = ? WHERE user_id = ? AND id = ? RETURNING id')
-          .get(year, title, unit, target, userId, id);
+        ? this.#db.prepare('INSERT INTO goals (user_id, year, title, unit, target, kind) VALUES (?, ?, ?, ?, ?, ?) RETURNING id')
+          .get(userId, year, title, unit, target, kind)
+        : this.#db.prepare('UPDATE goals SET year = ?, title = ?, unit = ?, target = ? WHERE user_id = ? AND id = ? AND kind = ? RETURNING id')
+          .get(year, title, unit, target, userId, id, kind);
       if (!row) {
         if (id === null) throw new Error('Goal insert did not return an id');
         return null;
       }
       const goalId = integer(row, 'id');
-      if (id !== null) this.#db.prepare('DELETE FROM goal_milestones WHERE goal_id = ?').run(goalId);
-      const insert = this.#db.prepare('INSERT INTO goal_milestones (goal_id, threshold) VALUES (?, ?)');
-      for (const threshold of milestones) insert.run(goalId, threshold);
+      if (plan.kind === 'numeric') {
+        if (id !== null) this.#db.prepare('DELETE FROM goal_milestones WHERE goal_id = ?').run(goalId);
+        const insert = this.#db.prepare('INSERT INTO goal_milestones (goal_id, threshold) VALUES (?, ?)');
+        for (const threshold of plan.milestones) insert.run(goalId, threshold);
+      } else if (plan.kind === 'checklist') {
+        const insert = this.#db.prepare('INSERT INTO goal_steps (goal_id, title) VALUES (?, ?)');
+        const rename = this.#db.prepare('UPDATE goal_steps SET title = ? WHERE goal_id = ? AND id = ?');
+        const remove = this.#db.prepare('DELETE FROM goal_steps WHERE goal_id = ? AND id = ?');
+        for (const step of plan.steps) {
+          if (step.id === null) {
+            insert.run(goalId, step.title);
+          } else {
+            const result = step.title ? rename.run(step.title, goalId, step.id) : remove.run(goalId, step.id);
+            if (result.changes === 0) throw new Error('Goal step no longer belongs to the goal');
+          }
+        }
+      }
       return goalId;
     });
   }
@@ -446,8 +503,34 @@ export class Store {
   }
 
   setGoalProgress(userId: number, id: number, amount: number): boolean {
-    return this.#db.prepare('UPDATE goals SET amount = ? WHERE user_id = ? AND id = ?')
+    return this.#db.prepare("UPDATE goals SET amount = ? WHERE user_id = ? AND id = ? AND kind = 'numeric'")
       .run(amount, userId, id).changes !== 0;
+  }
+
+  setGoalCompletion(userId: number, id: number, done: boolean): boolean {
+    return this.#db.prepare("UPDATE goals SET amount = ? WHERE user_id = ? AND id = ? AND kind = 'simple'")
+      .run(Number(done), userId, id).changes !== 0;
+  }
+
+  goalSteps(userId: number, id: number): GoalStep[] {
+    return this.#db.prepare(`
+      SELECT s.id, s.title, s.done FROM goal_steps s JOIN goals g ON g.id = s.goal_id
+      WHERE g.user_id = ? AND g.id = ? ORDER BY s.id
+    `).all(userId, id).map((row) => ({
+      id: integer(row, 'id'), title: text(row, 'title'), done: integer(row, 'done') === 1,
+    }));
+  }
+
+  setGoalStepsProgress(userId: number, id: number, stepIds: readonly number[], checked: ReadonlySet<number>): boolean {
+    return this.#transaction(() => {
+      const steps = this.goalSteps(userId, id);
+      if (steps.length === 0 || steps.length !== stepIds.length || steps.some((step, index) => step.id !== stepIds[index])) {
+        return false;
+      }
+      const update = this.#db.prepare('UPDATE goal_steps SET done = ? WHERE goal_id = ? AND id = ?');
+      for (const step of steps) update.run(Number(checked.has(step.id)), id, step.id);
+      return true;
+    });
   }
 
   goalHabitIds(userId: number, id: number): Set<number> {
