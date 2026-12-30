@@ -4,7 +4,10 @@
   <h1><%= title %></h1>
   <div class="card">
     <% if (error) { %><p class="notice-error" role="alert"><%= error %></p><% } %>
-    <% if (form.id === null) { %>
+    <% if (form.clubReading) { %>
+      <p class="badge">Lectura del club · Privada</p>
+      <p>Esta meta cuenta los libros que marques como terminados en el club durante el año elegido. No incluye lecturas fuera del club.</p>
+    <% } else if (form.id === null) { %>
       <p id="goal-kind-label"><strong>Tipo de meta</strong></p>
       <div class="actions goal-types" role="group" aria-labelledby="goal-kind-label">
         <% for (const [kind, label] of Object.entries(goalKinds)) { %>
@@ -18,6 +21,7 @@
     <% } %>
     <form class="stack" action="<%= form.id === null ? '/metas' : `/metas/${form.id}/editar` %>" method="post">
       <% if (form.id === null) { %><input type="hidden" name="kind" value="<%= form.kind %>"><% } %>
+      <% if (form.id === null && form.clubReading) { %><input type="hidden" name="clubReading" value="yes"><% } %>
       <label for="goal-title">¿Qué quieres lograr?</label>
       <input id="goal-title" name="title" maxlength="80" value="<%= form.title %>" required
         placeholder="<%= form.kind === 'simple' ? 'Ej. Viajar a Colombia' : form.kind === 'checklist' ? 'Ej. Graduarme' : 'Ej. Leer más' %>">
@@ -28,7 +32,7 @@
         <input id="goal-target" name="target" type="number" min="1" max="<%= maxGoalAmount %>" step="1"
           placeholder="Ej. 20" value="<%= form.target %>" required>
         <label for="goal-unit">Unidad</label>
-        <input id="goal-unit" name="unit" maxlength="24" placeholder="Ej. libros" value="<%= form.unit %>" required>
+        <input id="goal-unit" name="unit" maxlength="24" placeholder="Ej. libros" value="<%= form.unit %>" <%= form.clubReading ? 'readonly' : 'required' %>>
         <label for="goal-milestones">Hitos intermedios (opcional)</label>
         <input id="goal-milestones" name="milestones" maxlength="140" placeholder="Ej. 5, 10, 15"
           value="<%= form.milestones %>" aria-describedby="goal-milestones-hint">

@@ -1,0 +1,91 @@
+<%- include('partials/header') %>
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">Club de lectura</p>
+    <h1><%= book.title %></h1>
+    <a href="<%= bookClubPath %><%= book.closedOn ? '#historial' : '' %>">Volver al club</a>
+  </div>
+</div>
+
+<section class="card" aria-label="Ficha del libro">
+  <div class="club-book-summary">
+    <%- include('partials/club-cover') %>
+    <div>
+      <p class="badge"><%= book.closedOn ? 'Lectura cerrada' : book.startsOn ? 'Lectura actual' : 'Propuesta' %></p>
+      <p><strong><%= book.author %></strong> · <%= book.pages %> páginas</p>
+      <p class="muted">Propuesto por <%= book.proposedBy %> · <%= monthLabel(book.suggestedMonth) %></p>
+      <% if (book.startsOn) { %>
+        <p>Inicio: <time datetime="<%= book.startsOn %>"><%= dateLabel(book.startsOn) %></time></p>
+        <p>Fecha límite: <time datetime="<%= book.dueOn %>"><%= dateLabel(book.dueOn) %></time></p>
+        <p>Elegido con <%= book.voteCount %> <%= book.voteCount === 1 ? 'voto' : 'votos' %>.</p>
+      <% } %>
+      <% if (book.closedOn) { %>
+        <p>Cierre: <time datetime="<%= book.closedOn %>"><%= dateLabel(book.closedOn) %></time></p>
+      <% } %>
+    </div>
+  </div>
+  <p class="club-text"><%= book.description %></p>
+</section>
+
+<% if (book.startsOn) { %>
+  <section class="card habit-management" aria-labelledby="book-readers">
+    <h2 id="book-readers">Participantes</h2>
+    <%- include('partials/club-participants') %>
+  </section>
+
+  <div class="habit-grid habit-management">
+    <section class="card" id="comentarios" aria-labelledby="comments-title">
+      <h2 id="comments-title">Conversación y reseñas</h2>
+      <form class="stack" action="<%= bookHref(book.id) %>/comentarios" method="post">
+        <label for="comment-chapter">Capítulo (opcional)</label>
+        <input id="comment-chapter" name="chapter" maxlength="<%= maxChapter %>" placeholder="Ej. Capítulo 3">
+        <label for="comment-body">¿Qué te ha parecido?</label>
+        <textarea id="comment-body" name="body" rows="4" maxlength="<%= maxComment %>" required></textarea>
+        <label class="goal-check"><input type="checkbox" name="spoiler" value="1"> Contiene spoilers</label>
+        <button type="submit">Publicar comentario</button>
+      </form>
+      <% if (!comments.length) { %>
+        <p class="muted habit-management">Aún no hay comentarios.</p>
+      <% } else { %>
+        <ol class="club-list club-readers habit-management">
+          <% for (const comment of comments) { %>
+            <li id="comentario-<%= comment.id %>">
+              <p class="club-reader-name"><strong><%= comment.username %></strong> · <time datetime="<%= comment.postedOn %>"><%= dateLabel(comment.postedOn) %></time></p>
+              <% if (comment.spoiler && comment.body === null) { %>
+                <a href="<%= bookHref(book.id) %>?spoiler=<%= comment.id %>#comentario-<%= comment.id %>">Mostrar spoiler</a>
+              <% } else { %>
+                <% if (comment.chapter) { %><p class="badge club-chapter"><%= comment.chapter %></p><% } %>
+                <p class="club-text"><%= comment.body %></p>
+                <% if (comment.spoiler) { %><a href="<%= bookHref(book.id) %>#comentario-<%= comment.id %>">Ocultar spoiler</a><% } %>
+              <% } %>
+            </li>
+          <% } %>
+        </ol>
+      <% } %>
+    </section>
+    <section class="card" id="valoraciones" aria-labelledby="ratings-title">
+      <h2 id="ratings-title">Valoraciones</h2>
+      <% if (book.averageRating === null) { %>
+        <p class="muted">Aún no hay valoraciones.</p>
+      <% } else { %>
+        <p class="progress-value"><strong><%= ratingLabel(book.averageRating) %> / 5</strong> de media del club</p>
+        <ul class="club-list club-readers">
+          <% for (const { username, rating } of ratings) { %>
+            <li class="club-reader-name"><strong><%= username %></strong> · <span class="club-stars" aria-hidden="true"><%= '★'.repeat(rating) + '☆'.repeat(5 - rating) %></span> <%= rating %> de 5</li>
+          <% } %>
+        </ul>
+      <% } %>
+      <form class="stack habit-management" action="<%= bookHref(book.id) %>/valoracion" method="post">
+        <label for="book-rating">Mi valoración</label>
+        <select id="book-rating" name="rating" required>
+          <option value="">Elige de 1 a 5 estrellas</option>
+          <% for (let rating = 1; rating <= 5; rating++) { %>
+            <option value="<%= rating %>" <%= rating === myRating ? 'selected' : '' %>><%= rating %> <%= rating === 1 ? 'estrella' : 'estrellas' %></option>
+          <% } %>
+        </select>
+        <button type="submit">Guardar valoración</button>
+      </form>
+    </section>
+  </div>
+<% } %>
+<%- include('partials/footer') %>

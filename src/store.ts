@@ -1,5 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
-import type { SQLOutputValue } from 'node:sqlite';
+import { BookClubStore, bookClubGoalsSchema, bookClubSchema, bookClubSocialSchema } from './book-club-store.ts';
+import { integer, text, transaction } from './sqlite.ts';
+import type { Row } from './sqlite.ts';
 import { allWeekdays, isActivity, isCadence, isScheduledOn, isStatus, mondayOf, nextMonday, periodStart } from './tracking.ts';
 import type { Activity, ActivityChange, CheckIn, Habit, HabitPlan, HabitSchedule, Status } from './tracking.ts';
 
@@ -8,7 +10,16 @@ export interface User {
   username: string;
 }
 
+export interface FriendGroup {
+  id: number;
+  title: string;
+  inviteCode: string | null;
+  sharing: boolean;
+  isOwner: boolean;
+}
+
 export const maxGoalAmount = 999_999_999;
+export const clubGoalUnit = 'libros';
 
 interface GoalDetails {
   year: number;
@@ -22,7 +33,7 @@ export function isGoalKind(value: unknown): value is GoalKind {
 }
 
 export type GoalPlan = GoalDetails & (
-  | { kind: 'numeric'; unit: string; target: number; milestones: readonly number[] }
+  | { kind: 'numeric'; unit: string; target: number; milestones: readonly number[]; clubReading?: boolean }
   | { kind: 'simple' }
   | { kind: 'checklist'; steps: ReadonlyArray<{ id: number | null; title: string }> }
 );
@@ -31,7 +42,7 @@ export type Goal = GoalDetails & {
   id: number;
   amount: number;
   target: number;
-} & ({ kind: 'numeric'; unit: string } | { kind: 'simple' | 'checklist' });
+} & ({ kind: 'numeric'; unit: string; clubReading?: true } | { kind: 'simple' | 'checklist' });
 
 export interface GoalStep {
   id: number;
@@ -136,11 +147,19 @@ const schema = `
 
 const habitColumns = 'h.id, h.title, h.starts_on, s.cadence, s.day_mask, s.weekly_target';
 const goalColumns = `
-  id, year, title, kind, unit,
+  id, year, title, kind, unit, club_reading,
   CASE WHEN kind = 'checklist' THEN (SELECT COUNT(*) FROM goal_steps WHERE goal_id = goals.id)
     ELSE target END AS target,
-  CASE WHEN kind = 'checklist' THEN (SELECT COUNT(*) FROM goal_steps WHERE goal_id = goals.id AND done = 1)
-    ELSE amount END AS amount
+  CASE
+    WHEN kind = 'checklist' THEN (SELECT COUNT(*) FROM goal_steps WHERE goal_id = goals.id AND done = 1)
+    WHEN club_reading = 1 THEN (
+      SELECT COUNT(*) FROM club_progress p JOIN club_books b ON b.id = p.book_id
+      JOIN group_members m ON m.user_id = p.user_id AND m.group_id = b.group_id
+      WHERE p.user_id = goals.user_id
+        AND p.completed_on BETWEEN printf('%04d-01-01', goals.year) AND printf('%04d-12-31', goals.year)
+    )
+    ELSE amount
+  END AS amount
 `;
 
 const scheduledHabits = `
@@ -151,20 +170,6 @@ const scheduledHabits = `
   )
   WHERE h.user_id = ? AND h.starts_on <= ?
 `;
-
-type Row = Record<string, SQLOutputValue>;
-
-function text(row: Row, column: string): string {
-  const value = row[column];
-  if (typeof value !== 'string') throw new Error(`Expected text in column ${column}`);
-  return value;
-}
-
-function integer(row: Row, column: string): number {
-  const value = row[column];
-  if (typeof value !== 'number' || !Number.isSafeInteger(value)) throw new Error(`Expected integer in column ${column}`);
-  return value;
-}
 
 function user(row: Row): User {
   return { id: integer(row, 'id'), username: text(row, 'username') };
@@ -193,7 +198,9 @@ function goal(row: Row): Goal {
     id: integer(row, 'id'), year: integer(row, 'year'), title: text(row, 'title'),
     target: integer(row, 'target'), amount: integer(row, 'amount'),
   };
-  return kind === 'numeric' ? { ...details, kind, unit: text(row, 'unit') } : { ...details, kind };
+  if (kind !== 'numeric') return { ...details, kind };
+  const numeric = { ...details, kind, unit: text(row, 'unit') };
+  return integer(row, 'club_reading') === 1 ? { ...numeric, clubReading: true } : numeric;
 }
 
 function checkIn(row: Row): CheckIn {
@@ -204,9 +211,11 @@ function checkIn(row: Row): CheckIn {
 
 export class Store {
   readonly #db: DatabaseSync;
+  readonly bookClub: BookClubStore;
 
   constructor(filename: string) {
     this.#db = new DatabaseSync(filename, { enableForeignKeyConstraints: true, timeout: 3000 });
+    this.bookClub = new BookClubStore(this.#db);
     try {
       this.#db.exec('PRAGMA journal_mode = WAL');
       this.#transaction(() => {
@@ -237,6 +246,21 @@ export class Store {
             PRAGMA user_version = 2;
           `);
         }
+        if (current < 3) {
+          this.#db.exec(`${bookClubSchema} PRAGMA user_version = 3;`);
+        }
+        if (current < 4) {
+          this.#db.exec(`${bookClubSocialSchema} PRAGMA user_version = 4;`);
+        }
+        if (current < 5) {
+          this.#db.exec(`
+            ${bookClubGoalsSchema}
+            ALTER TABLE goals ADD COLUMN club_reading INTEGER NOT NULL DEFAULT 0 CHECK (
+              club_reading IN (0, 1) AND (club_reading = 0 OR (kind = 'numeric' AND unit = '${clubGoalUnit}'))
+            );
+            PRAGMA user_version = 5;
+          `);
+        }
       });
     } catch (error) {
       this.#db.close();
@@ -249,15 +273,7 @@ export class Store {
   }
 
   #transaction<T>(write: () => T): T {
-    this.#db.exec('BEGIN IMMEDIATE');
-    try {
-      const result = write();
-      this.#db.exec('COMMIT');
-      return result;
-    } catch (error) {
-      this.#db.exec('ROLLBACK');
-      throw error;
-    }
+    return transaction(this.#db, write);
   }
 
   createUser(username: string, passwordDigest: string): User | undefined {
@@ -464,11 +480,16 @@ export class Store {
       const { year, title, kind } = plan;
       const unit = kind === 'numeric' ? plan.unit : '';
       const target = kind === 'numeric' ? plan.target : 1;
+      const clubReading = Number(kind === 'numeric' && plan.clubReading === true);
+      if (id === null && clubReading && !this.groupFor(userId)) return null;
       const row = id === null
-        ? this.#db.prepare('INSERT INTO goals (user_id, year, title, unit, target, kind) VALUES (?, ?, ?, ?, ?, ?) RETURNING id')
-          .get(userId, year, title, unit, target, kind)
-        : this.#db.prepare('UPDATE goals SET year = ?, title = ?, unit = ?, target = ? WHERE user_id = ? AND id = ? AND kind = ? RETURNING id')
-          .get(year, title, unit, target, userId, id, kind);
+        ? this.#db.prepare(`
+            INSERT INTO goals (user_id, year, title, unit, target, kind, club_reading) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id
+          `).get(userId, year, title, unit, target, kind, clubReading)
+        : this.#db.prepare(`
+            UPDATE goals SET year = ?, title = ?, unit = ?, target = ?
+            WHERE user_id = ? AND id = ? AND kind = ? AND club_reading = ? RETURNING id
+          `).get(year, title, unit, target, userId, id, kind, clubReading);
       if (!row) {
         if (id === null) throw new Error('Goal insert did not return an id');
         return null;
@@ -503,7 +524,7 @@ export class Store {
   }
 
   setGoalProgress(userId: number, id: number, amount: number): boolean {
-    return this.#db.prepare("UPDATE goals SET amount = ? WHERE user_id = ? AND id = ? AND kind = 'numeric'")
+    return this.#db.prepare("UPDATE goals SET amount = ? WHERE user_id = ? AND id = ? AND kind = 'numeric' AND club_reading = 0")
       .run(amount, userId, id).changes !== 0;
   }
 
@@ -562,15 +583,18 @@ export class Store {
     `).run(id, habitId, userId).changes !== 0;
   }
 
-  groupFor(userId: number): { title: string; inviteCode: string | null; sharing: boolean } | undefined {
+  groupFor(userId: number): FriendGroup | undefined {
     const row = this.#db.prepare(`
-      SELECT g.title, m.sharing, CASE WHEN g.owner_id = m.user_id THEN g.invite_code END AS invite_code
+      SELECT g.id, g.title, m.sharing, g.owner_id = m.user_id AS is_owner,
+        CASE WHEN g.owner_id = m.user_id THEN g.invite_code END AS invite_code
       FROM friend_groups g JOIN group_members m ON m.group_id = g.id WHERE m.user_id = ?
     `).get(userId);
     return row && {
+      id: integer(row, 'id'),
       title: text(row, 'title'),
       inviteCode: row.invite_code === null ? null : text(row, 'invite_code'),
       sharing: integer(row, 'sharing') === 1,
+      isOwner: integer(row, 'is_owner') === 1,
     };
   }
 

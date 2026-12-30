@@ -1,0 +1,247 @@
+<%- include('partials/header') %>
+<div class="page-heading">
+  <div>
+    <p class="eyebrow"><%= group ? group.title : 'Entre amigos' %></p>
+    <h1>Club de lectura</h1>
+    <p>Elegid qué leer y compartid la aventura, página a página.</p>
+  </div>
+  <% if (group) { %>
+    <div class="actions">
+      <a class="button secondary" href="<%= bookClubPath %>/estadisticas">Estadísticas</a>
+      <a class="button" href="#proponer">Proponer un libro</a>
+    </div>
+  <% } %>
+</div>
+
+<% if (!group) { %>
+  <section class="card">
+    <h2>Lee con tus amigos</h2>
+    <p>Crea un grupo o usa una invitación para acceder a vuestro club de lectura.</p>
+    <a class="button" href="/grupo">Ir a Mi grupo</a>
+  </section>
+<% } else { %>
+  <section class="card" id="lectura-actual" aria-labelledby="current-book">
+    <p class="eyebrow">Lectura actual</p>
+    <% if (!current) { %>
+      <h2 id="current-book">¿Qué leemos ahora?</h2>
+      <p>Todavía no hay ningún libro seleccionado. <a href="#propuestas">Ver propuestas</a>.</p>
+    <% } else { %>
+      <div class="club-book-summary">
+        <%- include('partials/club-cover', { book: current }) %>
+        <div>
+          <h2 id="current-book"><a href="<%= bookHref(current.id) %>"><%= current.title %></a></h2>
+          <p><%= current.author %> · <%= current.pages %> páginas</p>
+          <p>Inicio: <time datetime="<%= current.startsOn %>"><%= dateLabel(current.startsOn) %></time></p>
+          <p>Fecha límite: <time datetime="<%= current.dueOn %>"><%= dateLabel(current.dueOn) %></time>
+            <% if (current.dueOn < day) { %><span class="badge">Plazo vencido</span><% } %>
+          </p>
+        </div>
+      </div>
+      <p class="progress-value"><strong><%= overall %>%</strong> de avance medio del club</p>
+      <progress value="<%= overall %>" max="100" aria-label="Avance medio de participantes"></progress>
+      <p class="muted">Solo cuenta el avance de quienes se apuntaron a esta lectura.</p>
+      <div class="actions">
+        <a class="button secondary" href="<%= bookHref(current.id) %>#comentarios">Conversar sobre el libro</a>
+        <% if (group.isOwner) { %>
+          <details class="club-details">
+            <summary>Cerrar lectura</summary>
+            <p>Pasará al historial y ya no se podrá editar el avance.</p>
+            <form action="<%= bookHref(current.id) %>/cerrar" method="post">
+              <button class="secondary" type="submit">Confirmar cierre</button>
+            </form>
+          </details>
+        <% } %>
+      </div>
+    <% } %>
+  </section>
+
+  <% if (current) { %>
+    <div class="habit-grid habit-management">
+      <section class="card" id="mi-lectura" aria-labelledby="my-reading">
+        <h2 id="my-reading">Mi avance</h2>
+        <% if (current.startsOn > day) { %>
+          <p>Podrás registrar tu avance cuando empiece la lectura.</p>
+        <% } else { %>
+          <p>Al guardar, tu avance será visible para el grupo. No se comparten tus hábitos ni tus metas personales.</p>
+          <form class="stack" action="<%= bookHref(current.id) %>/progreso" method="post">
+            <label for="reading-status">Estado</label>
+            <select id="reading-status" name="status">
+              <% for (const [status, label] of Object.entries(readingStatuses)) { %>
+                <option value="<%= status %>" <%= status === (myProgress?.status ?? 'reading') ? 'selected' : '' %>><%= label %></option>
+              <% } %>
+            </select>
+            <label for="reading-page">Página actual</label>
+            <input id="reading-page" name="page" type="number" min="0" max="<%= current.pages %>" step="1"
+              value="<%= myProgress?.page ?? 0 %>" aria-describedby="reading-page-hint" required>
+            <small id="reading-page-hint">Al completar se guarda la última página. «Sin empezar» vuelve a cero.</small>
+            <button type="submit">Guardar avance</button>
+          </form>
+        <% } %>
+      </section>
+      <section class="card" aria-labelledby="club-readers">
+        <h2 id="club-readers">Participantes</h2>
+        <%- include('partials/club-participants', { book: current }) %>
+      </section>
+    </div>
+  <% } %>
+
+  <div class="habit-grid habit-management">
+    <section class="card" id="plazos" aria-labelledby="deadlines-title">
+      <h2 id="deadlines-title">Próximos plazos</h2>
+      <% if (!deadlines.length) { %>
+        <p class="muted">No hay plazos pendientes.</p>
+      <% } else { %>
+        <ul class="club-list club-readers club-deadlines">
+          <% for (const { title, dueOn, href } of deadlines) { %>
+            <li><a href="<%= href %>"><%= title %></a><br><time datetime="<%= dueOn %>"><%= dateLabel(dueOn) %></time></li>
+          <% } %>
+        </ul>
+      <% } %>
+    </section>
+
+    <section class="card" id="metas-compartidas" aria-labelledby="reading-goals-title">
+      <h2 id="reading-goals-title">Metas de lectura</h2>
+      <% if (sharedGoals.length) { %>
+        <p class="muted">Cuenta cada lectura cerrada que haya terminado al menos una persona.</p>
+        <ul class="club-list club-readers">
+          <% for (const goal of sharedGoals) { %>
+            <li>
+              <h3><%= goal.title %></h3>
+              <%- include('partials/goal-progress', { goal }) %>
+            </li>
+          <% } %>
+        </ul>
+      <% } else { %>
+        <p class="muted">Aún no hay metas compartidas.</p>
+      <% } %>
+      <% if (group.isOwner) { %>
+        <details class="club-details">
+          <summary>Configurar metas compartidas</summary>
+          <form class="stack" action="<%= bookClubPath %>/metas" method="post">
+            <label for="club-goal-year">Año</label>
+            <input id="club-goal-year" name="year" type="number" min="1000" max="9999" value="<%= year %>" required>
+            <label for="club-goal-frequency">Frecuencia</label>
+            <select id="club-goal-frequency" name="cadence">
+              <% for (const [cadence, label] of Object.entries(sharedGoalCadences)) { %>
+                <option value="<%= cadence %>"><%= label %></option>
+              <% } %>
+            </select>
+            <label for="club-goal-count">Cantidad de libros</label>
+            <input id="club-goal-count" name="target" type="number" min="0" max="<%= maxSharedTarget %>" aria-describedby="club-goal-hint" required>
+            <small id="club-goal-hint">Guarda un nuevo objetivo o actualiza el anterior. Escribe 0 para quitarlo.</small>
+            <button type="submit">Guardar meta compartida</button>
+          </form>
+        </details>
+      <% } %>
+      <div class="status-line">
+        <h3>Mi meta personal</h3>
+        <p>En Metas, puedes contar automáticamente los libros del club que termines, o llevar tu propio total. Tu meta es privada.</p>
+        <ul class="club-list">
+          <li><a href="<%= personalGoalHref %>">Crear meta automática de lectura</a></li>
+          <li><a href="/metas/nueva?anio=<%= year %>">Crear meta manual</a></li>
+          <li><a href="/habitos/nuevo?plantilla=leer">Crear un hábito de lectura</a></li>
+        </ul>
+      </div>
+    </section>
+  </div>
+
+  <section id="propuestas" aria-labelledby="proposals-title">
+    <div class="page-heading section-heading">
+      <div>
+        <p class="eyebrow">Próxima lectura</p>
+        <h2 id="proposals-title">Propuestas</h2>
+        <p>Tienes un voto por mes entre las propuestas abiertas; puedes cambiarlo. Quien creó el grupo confirma la próxima lectura.</p>
+      </div>
+    </div>
+    <% if (!proposals.length) { %>
+      <div class="card empty"><p>Aún no hay propuestas. <a href="#proponer">Añade la primera</a>.</p></div>
+    <% } else { %>
+      <div class="habit-grid">
+        <% for (const book of proposals) { %>
+          <article class="card" id="propuesta-<%= book.id %>">
+            <div class="club-book-summary">
+              <%- include('partials/club-cover', { book }) %>
+              <div>
+                <h3><%= book.title %></h3>
+                <p><%= book.author %> · <%= book.pages %> páginas</p>
+                <p class="muted"><%= monthLabel(book.suggestedMonth) %> · Propuesto por <%= book.proposedBy %></p>
+              </div>
+            </div>
+            <p class="club-text"><%= book.description %></p>
+            <div class="actions">
+              <p class="club-votes"><strong><%= book.voteCount %> <%= book.voteCount === 1 ? 'voto' : 'votos' %></strong><%= book.voted ? ' · Tu voto' : '' %></p>
+              <% if (!book.voted) { %>
+                <form action="<%= bookHref(book.id) %>/votar" method="post">
+                  <button type="submit" class="secondary" aria-label="Votar por <%= book.title %>">Votar</button>
+                </form>
+              <% } %>
+            </div>
+            <% if (group.isOwner && !current) { %>
+              <details class="club-details">
+                <summary>Elegir este libro</summary>
+                <form class="stack" action="<%= bookHref(book.id) %>/seleccionar" method="post">
+                  <label for="book-start-<%= book.id %>">Fecha de inicio</label>
+                  <input id="book-start-<%= book.id %>" name="startsOn" type="date" value="<%= day %>" required>
+                  <label for="book-due-<%= book.id %>">Fecha límite</label>
+                  <input id="book-due-<%= book.id %>" name="dueOn" type="date" required>
+                  <button type="submit">Confirmar lectura</button>
+                </form>
+              </details>
+            <% } %>
+          </article>
+        <% } %>
+      </div>
+    <% } %>
+  </section>
+
+  <section class="card habit-management" id="proponer" aria-labelledby="propose-title">
+    <h2 id="propose-title">Proponer un libro</h2>
+    <% if (error) { %><p class="notice-error" role="alert"><%= error %></p><% } %>
+    <form class="stack" action="<%= bookClubPath %>/propuestas#proponer" method="post" enctype="multipart/form-data">
+      <label for="proposal-title">Título</label>
+      <input id="proposal-title" name="title" maxlength="<%= maxBookName %>" value="<%= draft.title %>" required>
+      <label for="proposal-author">Autor</label>
+      <input id="proposal-author" name="author" maxlength="<%= maxBookName %>" value="<%= draft.author %>" required>
+      <label for="proposal-description">Descripción</label>
+      <textarea id="proposal-description" name="description" rows="3" maxlength="<%= maxDescription %>" required><%= draft.description %></textarea>
+      <div class="habit-grid">
+        <div class="stack">
+          <label for="proposal-pages">Número de páginas</label>
+          <input id="proposal-pages" name="pages" type="number" min="1" max="<%= maxBookPages %>" value="<%= draft.pages %>" required>
+        </div>
+        <div class="stack">
+          <label for="proposal-month">Mes sugerido</label>
+          <input id="proposal-month" name="suggestedMonth" type="month" min="1000-01" max="9999-12"
+            placeholder="aaaa-mm" pattern="[1-9][0-9]{3}-(0[1-9]|1[0-2])" value="<%= draft.suggestedMonth %>" required>
+        </div>
+      </div>
+      <label for="proposal-cover">Portada (opcional)</label>
+      <input id="proposal-cover" name="cover" type="file" accept="image/jpeg,image/png,image/webp" aria-describedby="proposal-cover-hint">
+      <small id="proposal-cover-hint">JPG, PNG o WebP. Hasta <%= maxCoverKb %> KB.</small>
+      <button type="submit">Guardar propuesta</button>
+    </form>
+  </section>
+
+  <section id="historial" aria-labelledby="history-title">
+    <div class="page-heading section-heading"><h2 id="history-title">Historial del club</h2></div>
+    <% if (!history.length) { %>
+      <div class="card empty"><p>Aún no hay lecturas cerradas.</p></div>
+    <% } else { %>
+      <div class="habit-grid">
+        <% for (const book of history) { %>
+          <article class="card club-book-summary">
+            <%- include('partials/club-cover', { book }) %>
+            <div>
+              <h3><a href="<%= bookHref(book.id) %>"><%= book.title %></a></h3>
+              <p><%= book.author %></p>
+              <p class="muted"><time datetime="<%= book.startsOn %>"><%= dateLabel(book.startsOn) %></time> – <time datetime="<%= book.closedOn %>"><%= dateLabel(book.closedOn) %></time></p>
+              <p><%= book.completedCount ? `${book.completedCount} ${book.completedCount === 1 ? 'persona lo terminó' : 'personas lo terminaron'}` : 'Cerrado sin completar' %></p>
+              <p class="muted"><%= book.averageRating === null ? 'Sin valoraciones' : `${ratingLabel(book.averageRating)} de 5 estrellas` %></p>
+            </div>
+          </article>
+        <% } %>
+      </div>
+    <% } %>
+  </section>
+<% } %>
+<%- include('partials/footer') %>

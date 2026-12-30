@@ -183,6 +183,30 @@ nav a[aria-current="page"], nav a:hover { color: var(--mint); text-decoration: u
 .related-habits a { min-width: 0; overflow-wrap: anywhere; }
 #habitos-relacionados .date-filter .stack { flex: 1 1 12rem; min-width: 0; }
 
+.club-book-summary { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .9rem; align-items: start; }
+.club-book-summary + p, .club-book-summary + .progress-value { margin-top: .8rem; }
+.club-cover {
+  width: clamp(4rem, 16vw, 6.5rem);
+  height: auto;
+  aspect-ratio: 13 / 18;
+  object-fit: cover;
+  border: 2px solid var(--line);
+  background: var(--well);
+}
+.club-cover-placeholder { display: grid; place-items: center; color: var(--mint); }
+.club-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.club-list { display: grid; gap: .8rem; list-style: none; margin: 0; padding: 0; }
+.club-readers li + li { border-top: 1px solid var(--line); padding-top: .8rem; }
+.club-reader-name { overflow-wrap: anywhere; }
+.club-details summary { cursor: pointer; color: var(--mint); font-weight: 650; }
+.club-details[open] > summary { margin-bottom: .5rem; }
+.club-votes { margin: 0; }
+.club-votes strong, .club-stars { color: var(--gold); }
+.club-chapter { overflow-wrap: anywhere; }
+.club-book-summary, .club-deadlines, .club-stat-list { overflow-wrap: anywhere; }
+.club-stat-list { display: grid; gap: .15rem; margin: 0; }
+.club-stat-list dd { margin: 0 0 .55rem; color: var(--mint); font: 700 1.15rem var(--pixel-type); }
+
 .progress[data-check-in] {
   --meter-color: var(--field-line);
   --meter-stripe: color-mix(in srgb, var(--meter-color) 55%, var(--well));

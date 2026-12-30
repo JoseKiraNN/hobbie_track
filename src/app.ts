@@ -1,11 +1,14 @@
 import { resolve } from 'node:path';
 import cookieParser from 'cookie-parser';
 import express from 'express';
-import type { ErrorRequestHandler, Request, Response } from 'express';
+import type { ErrorRequestHandler } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
+import { bookClubPath, clubGoalPreset, createBookClubRouter } from './book-club-routes.ts';
+import { field, formValue, idParam, problem, wholeNumber, withUser, yearPattern } from './http.ts';
+import type { AppRequest, AppResponse } from './http.ts';
 import { hashPassword, randomToken, tokenHash, verifyPassword } from './security.ts';
-import { isGoalKind, maxGoalAmount } from './store.ts';
+import { clubGoalUnit, isGoalKind, maxGoalAmount } from './store.ts';
 import type { Goal, GoalKind, GoalPlan, GoalStep, Store, User } from './store.ts';
 import {
   activityLabels, activityLookup, addDays, allWeekdays, cadenceLabels, calendarDayIn, dateLabel, habitLabel, isActivity,
@@ -14,13 +17,12 @@ import {
 import type { Cadence, HabitPlan } from './tracking.ts';
 import { buildYearMap, pixelLabels } from './year-map.ts';
 
-type AppRequest = Request<Request['params'], unknown, unknown>;
-type AppResponse = Response<unknown, { user: User | null }>;
 type AuthPage = 'entrar' | 'registro';
 type HabitForm = { id: number | null; title: string; cadence: string; days: number[]; weeklyTarget: string };
 type GoalForm = {
   id: number | null; kind: GoalKind; title: string; year: string; unit: string; target: string; milestones: string;
   newSteps: string; steps: Array<Pick<GoalStep, 'id' | 'title'>>;
+  clubReading?: boolean;
 };
 
 interface AppOptions {
@@ -38,7 +40,6 @@ const usernamePattern = /^[a-z0-9][a-z0-9_]{2,23}$/;
 const passwordLength = { min: 6, max: 128 };
 const sessionPattern = /^[A-Za-z0-9_-]{43}$/;
 const invitePattern = /^[A-Za-z0-9_-]{24}$/;
-const yearPattern = /^[1-9]\d{3}$/;
 const goalKinds = { numeric: 'Cuantificable', simple: 'Una casilla', checklist: 'Lista de pasos' } satisfies Record<GoalKind, string>;
 const maxGoalSteps = 12;
 const maxGoalStepLength = 80;
@@ -58,27 +59,6 @@ function hasValidPasswordLength(password: string): boolean {
   return password.length >= passwordLength.min && password.length <= passwordLength.max;
 }
 
-function formValue(body: unknown, name: string): unknown {
-  return body && typeof body === 'object' && Object.hasOwn(body, name)
-    ? (body as Record<string, unknown>)[name]
-    : undefined;
-}
-
-function field(body: unknown, name: string): string {
-  const value = formValue(body, name);
-  return typeof value === 'string' ? value : '';
-}
-
-function idParam(value: unknown): number | null {
-  if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value)) return null;
-  const id = Number(value);
-  return Number.isSafeInteger(id) ? id : null;
-}
-
-function wholeNumber(value: string): number | null {
-  return /^\d{1,9}$/.test(value) ? Number(value) : null;
-}
-
 function avatarFor(userId: number) {
   const halfWidth = 6;
   const cells = halfWidth * 9;
@@ -93,21 +73,6 @@ function avatarFor(userId: number) {
     if (x < halfWidth) pixels += `M${2 * halfWidth - x} ${y}h1v1h-1z`;
   }
   return { pixels, hue: Number(pattern % 360n) };
-}
-
-function withUser(handler: (req: AppRequest, res: AppResponse, user: User) => void) {
-  return (req: AppRequest, res: AppResponse): void => {
-    const user = res.locals.user;
-    if (!user) {
-      res.redirect(303, '/entrar');
-      return;
-    }
-    handler(req, res, user);
-  };
-}
-
-function problem(res: Response, status: number, message: string, back = '/'): void {
-  res.status(status).render('error', { title: 'No se pudo completar', message, back });
 }
 
 function authPage(res: AppResponse, page: AuthPage, username = '', error: string | null = null, status = 200): void {
@@ -231,13 +196,28 @@ export function createApp(store: Store, options: AppOptions) {
       problem(res, 400, 'Elige un tipo de meta válido. El tipo no se puede cambiar al editar.', id === null ? '/metas/nueva' : `/metas/${id}/editar`);
       return;
     }
+    const requestedClubReading = formValue(body, 'clubReading');
+    const clubReading = goal ? goal.kind === 'numeric' && goal.clubReading === true : requestedClubReading === 'yes';
+    if ((requestedClubReading !== undefined && (requestedClubReading !== 'yes' || !clubReading)) || (clubReading && kind !== 'numeric')) {
+      problem(res, 400, 'No se puede cambiar el origen del avance de esta meta.', id === null ? '/metas/nueva' : `/metas/${id}/editar`);
+      return;
+    }
+    if (id === null && clubReading && !store.groupFor(userId)) {
+      problem(res, 404, 'Primero necesitas unirte a un grupo.', '/grupo');
+      return;
+    }
     const previousSteps = id !== null && kind === 'checklist' ? store.goalSteps(userId, id) : [];
     const form: GoalForm = {
-      id, kind, title: field(body, 'title').trim(), year: field(body, 'year'), unit: field(body, 'unit').trim(),
+      id, kind, clubReading, title: field(body, 'title').trim(), year: field(body, 'year'),
+      unit: clubReading ? clubGoalUnit : field(body, 'unit').trim(),
       target: field(body, 'target'), milestones: field(body, 'milestones').trim(),
       newSteps: field(body, 'newSteps'),
       steps: previousSteps.map((step) => ({ id: step.id, title: field(body, `step-${step.id}`).trim() })),
     };
+    if (clubReading && formValue(body, 'unit') !== clubGoalUnit) {
+      goalFormPage(res, form, 'Una meta automática de lectura solo puede contar libros.');
+      return;
+    }
     if (kind === 'checklist' && id !== null && (
       field(body, 'stepIds') !== previousSteps.map((step) => step.id).join(',')
       || previousSteps.some((step) => typeof formValue(body, `step-${step.id}`) !== 'string')
@@ -263,7 +243,7 @@ export function createApp(store: Store, options: AppOptions) {
         goalFormPage(res, form, 'Escribe hasta 12 hitos distintos, separados por comas. Cada hito debe ser un entero menor que el objetivo y mayor que cero.');
         return;
       }
-      plan = { ...details, kind, unit: form.unit, target, milestones: thresholds };
+      plan = { ...details, kind, unit: form.unit, target, milestones: thresholds, clubReading };
     } else if (kind === 'simple') {
       plan = { ...details, kind };
     } else {
@@ -309,6 +289,7 @@ export function createApp(store: Store, options: AppOptions) {
   app.locals.activityLabels = activityLabels;
   app.locals.habitLabel = habitLabel;
   app.locals.goalsSection = false;
+  app.locals.bookClubSection = false;
 
   app.use(helmet({
     contentSecurityPolicy: { directives: { upgradeInsecureRequests: secure ? [] : null } },
@@ -325,6 +306,7 @@ export function createApp(store: Store, options: AppOptions) {
     next();
   });
   app.use('/metas', express.urlencoded({ extended: false, limit: '16kb', parameterLimit: maxGoalSteps + 4 }));
+  app.use(`${bookClubPath}/libros/:id/comentarios`, express.urlencoded({ extended: false, limit: '24kb', parameterLimit: 3 }));
   app.use(express.urlencoded({ extended: false, limit: '8kb', parameterLimit: 12 }));
   app.use(cookieParser());
   app.use((req: AppRequest, res: AppResponse, next) => {
@@ -599,7 +581,7 @@ export function createApp(store: Store, options: AppOptions) {
     res.render('goals', { title: 'Metas anuales', goalsSection: true, year: Number(year), goals: store.goalsFor(user.id, Number(year)) });
   }));
 
-  app.get('/metas/nueva', withUser((req, res) => {
+  app.get('/metas/nueva', withUser((req, res, user) => {
     const year = req.query.anio ?? today().slice(0, 4);
     if (typeof year !== 'string' || !yearPattern.test(year)) {
       problem(res, 400, 'Elige un año de cuatro cifras.', '/metas');
@@ -610,7 +592,20 @@ export function createApp(store: Store, options: AppOptions) {
       problem(res, 400, 'Elige un tipo de meta válido.', '/metas/nueva');
       return;
     }
-    goalFormPage(res, { id: null, kind, title: '', year, unit: '', target: '', milestones: '', newSteps: '', steps: [] });
+    const preset = req.query.plantilla;
+    const clubReading = preset === clubGoalPreset;
+    if (preset !== undefined && (!clubReading || kind !== 'numeric')) {
+      problem(res, 400, 'No encontramos esa plantilla de meta.', '/metas/nueva');
+      return;
+    }
+    if (clubReading && !store.groupFor(user.id)) {
+      problem(res, 404, 'Primero necesitas unirte a un grupo.', '/grupo');
+      return;
+    }
+    goalFormPage(res, {
+      id: null, kind, year, clubReading, title: clubReading ? 'Leer libros con el club' : '',
+      unit: clubReading ? clubGoalUnit : '', target: clubReading ? '12' : '', milestones: '', newSteps: '', steps: [],
+    });
   }));
 
   app.post('/metas', withUser((req, res, user) => saveGoal(res, user.id, req.body, null)));
@@ -620,6 +615,7 @@ export function createApp(store: Store, options: AppOptions) {
   app.get('/metas/:id/editar', withGoal((_req, res, user, goal) => {
     goalFormPage(res, {
       id: goal.id, kind: goal.kind, year: String(goal.year), title: goal.title,
+      clubReading: goal.kind === 'numeric' && goal.clubReading === true,
       unit: goal.kind === 'numeric' ? goal.unit : '', target: String(goal.target),
       milestones: goal.kind === 'numeric' ? store.goalMilestones(user.id, goal.id).join(', ') : '',
       newSteps: '', steps: goal.kind === 'checklist' ? store.goalSteps(user.id, goal.id) : [],
@@ -631,6 +627,10 @@ export function createApp(store: Store, options: AppOptions) {
   app.post('/metas/:id/progreso', withGoal((req, res, user, goal) => {
     let saved: boolean;
     if (goal.kind === 'numeric') {
+      if (goal.clubReading) {
+        problem(res, 409, 'El avance de esta meta se calcula a partir de tus lecturas del club.', `/metas/${goal.id}`);
+        return;
+      }
       const amount = wholeNumber(field(req.body, 'amount'));
       if (amount === null) {
         showGoal(res, user.id, goal, 'El total debe ser un número entero igual a cero o mayor.');
@@ -740,6 +740,8 @@ export function createApp(store: Store, options: AppOptions) {
       res.redirect(303, '/grupo');
     }
   }));
+
+  app.use(bookClubPath, createBookClubRouter(store, today));
 
   app.use((_req, res) => problem(res, 404, 'No encontramos esa página.'));
   const onError: ErrorRequestHandler = (error: unknown, _req, res, next) => {

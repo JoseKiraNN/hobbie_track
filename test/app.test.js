@@ -25,7 +25,7 @@ async function startApp(t, options = {}) {
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     store.close();
   });
-  return { origin, advanceTo: (date) => { now = new Date(`${date}T12:00:00Z`); } };
+  return { origin, store, advanceTo: (date) => { now = new Date(`${date}T12:00:00Z`); } };
 }
 
 function browser(origin) {
@@ -44,7 +44,7 @@ function browser(origin) {
     get: (path) => request(path),
     post: (path, fields, from = origin.origin) => request(path, {
       method: 'POST',
-      body: new URLSearchParams(fields),
+      body: fields instanceof FormData ? fields : new URLSearchParams(fields),
       headers: { origin: from },
     }),
   };
@@ -77,6 +77,264 @@ async function createHabit(client, title, cadence, options = []) {
 async function record(client, id, day, status) {
   await expectStatus(await client.post(`/habitos/${id}/registro`, { day, status }), 303);
 }
+
+const clubPath = '/club-de-lectura';
+const proposal = {
+  title: 'El viaje de las estrellas', author: 'Luz Mar', description: 'Una aventura entre planetas.',
+  pages: '496', suggestedMonth: '2027-01',
+};
+
+async function createClub(owner, member) {
+  await expectStatus(await owner.post('/grupo/crear', { title: 'Lectores del barrio' }), 303);
+  const invite = /<code id="codigo-invitacion">([^<]+)<\/code>/.exec(await page(owner, '/grupo'))?.[1];
+  assert.ok(invite);
+  if (member) await expectStatus(await member.post('/grupo/unirse', { invite }), 303);
+  return invite;
+}
+
+function proposalPaths(html) {
+  return Array.from(html.matchAll(/action="(\/club-de-lectura\/libros\/\d+)\/seleccionar"/g), (match) => match[1]);
+}
+
+test('book club keeps covers and opted-in progress inside the group and archives a single active read', async (t) => {
+  const { origin, advanceTo } = await startApp(t);
+  const owner = browser(origin);
+  const friend = browser(origin);
+  const outsider = browser(origin);
+  assert.equal((await expectStatus(await owner.get(clubPath), 303)).headers.get('location'), '/entrar');
+  await register(owner, 'ana');
+  await register(friend, 'leo');
+  await register(outsider, 'otra');
+  assert.match(await page(owner, clubPath), /usa una invitación/);
+  await expectStatus(await owner.post(`${clubPath}/propuestas`, proposal), 404);
+  await createClub(owner, friend);
+  await createClub(outsider);
+
+  const coverBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j/GQAAAAASUVORK5CYII=', 'base64');
+  const fields = new FormData();
+  for (const [name, value] of Object.entries(proposal)) fields.set(name, value);
+  fields.set('cover', new Blob(['<svg></svg>'], { type: 'image/png' }), 'fake.png');
+  await expectStatus(await friend.post(`${clubPath}/propuestas`, fields), 400);
+  fields.set('cover', new Blob([coverBytes], { type: 'image/png' }), 'cover.png');
+  await expectStatus(await friend.post(`${clubPath}/propuestas`, fields), 303);
+  fields.set('title', 'Otra aventura');
+  fields.set('suggestedMonth', '2027-02');
+  fields.set('cover', new Blob([], { type: 'application/octet-stream' }), '');
+  await expectStatus(await friend.post(`${clubPath}/propuestas`, fields), 303);
+  const draft = await page(owner, clubPath);
+  const books = proposalPaths(draft);
+  assert.equal(books.length, 2);
+  const [book, otherBook] = books;
+  assert.match(draft, /Propuesto por leo/);
+  assert.doesNotMatch(await page(outsider, clubPath), /El viaje de las estrellas/);
+  await expectStatus(await outsider.get(book), 404);
+  await expectStatus(await outsider.get(`${book}/portada`), 404);
+  await expectStatus(await outsider.post(`${book}/progreso`, { status: 'completed', page: '496' }), 404);
+  const cover = await expectStatus(await friend.get(`${book}/portada`), 200);
+  assert.equal(cover.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await cover.arrayBuffer()), coverBytes);
+
+  const dates = { startsOn: '2027-01-07', dueOn: '2027-01-31' };
+  await expectStatus(await friend.post(`${book}/seleccionar`, dates), 403);
+  await expectStatus(await owner.post(`${book}/seleccionar`, { ...dates, dueOn: '2027-01-01' }), 400);
+  await expectStatus(await owner.post(`${book}/seleccionar`, dates), 303);
+  await expectStatus(await owner.post(`${otherBook}/seleccionar`, dates), 409);
+  await expectStatus(await friend.post(`${book}/progreso`, { status: 'reading', page: '12' }), 409);
+  advanceTo('2027-01-07');
+  await expectStatus(await friend.post(`${book}/progreso`, { status: 'reading', page: '497' }), 400);
+  await expectStatus(await friend.post(`${book}/progreso`, { status: 'reading', page: '400' }), 303);
+  const first = await page(owner, clubPath);
+  assert.match(first, /<strong>81%<\/strong> de avance medio/);
+  assert.match(first, /400\/496 páginas \(81%\)/);
+  assert.doesNotMatch(first, /Avance de ana/);
+  await expectStatus(await owner.post(`${book}/progreso`, { status: 'reading', page: '250' }), 303);
+  assert.match(await page(friend, clubPath), /<strong>66%<\/strong> de avance medio/);
+  await expectStatus(await friend.post(`${book}/progreso`, { status: 'reading', page: '496' }), 303);
+  advanceTo('2027-01-08');
+  await expectStatus(await friend.post(`${book}/progreso`, { status: 'completed', page: '496' }), 303);
+  await expectStatus(await friend.post(`${book}/cerrar`, {}), 403);
+  await expectStatus(await owner.post(`${book}/cerrar`, {}), 303);
+  assert.match(await page(owner, clubPath), /1 persona lo terminó/);
+  assert.match(await page(friend, book), /Completado el <time datetime="2027-01-07">/);
+  await expectStatus(await friend.post(`${book}/progreso`, { status: 'not-started', page: '0' }), 409);
+  await expectStatus(await owner.post(`${otherBook}/seleccionar`, dates), 303);
+});
+
+test('book club preserves monthly votes and hides archived spoilers until explicitly revealed', async (t) => {
+  const { origin } = await startApp(t);
+  const owner = browser(origin);
+  const friend = browser(origin);
+  const outsider = browser(origin);
+  await register(owner, 'ana');
+  await register(friend, 'leo');
+  await register(outsider, 'otra');
+  await createClub(owner, friend);
+  await createClub(outsider);
+
+  for (const suggestion of [
+    proposal, { ...proposal, title: 'Otra aventura' }, { ...proposal, title: 'Un nuevo mes', suggestedMonth: '2027-02' },
+  ]) {
+    await expectStatus(await friend.post(`${clubPath}/propuestas`, suggestion), 303);
+  }
+  const [book, alternative, nextMonth] = proposalPaths(await page(owner, clubPath));
+  assert.ok(book && alternative && nextMonth);
+  await expectStatus(await outsider.post(`${book}/votar`, {}), 404);
+  await expectStatus(await friend.post(`${book}/votar`, {}, 'http://localhost:3000'), 403);
+  await expectStatus(await owner.post(`${book}/votar`, {}), 303);
+  await expectStatus(await friend.post(`${book}/votar`, {}), 303);
+  await expectStatus(await friend.post(`${alternative}/votar`, {}), 303);
+  await expectStatus(await friend.post(`${alternative}/votar`, {}), 303);
+  await expectStatus(await friend.post(`${nextMonth}/votar`, {}), 303);
+  const ballot = await page(friend, clubPath);
+  const votes = (path) => {
+    const id = path.split('/').at(-1);
+    return ballot.match(new RegExp(`id="propuesta-${id}"[\\s\\S]*?</article>`))?.[0] ?? '';
+  };
+  assert.match(votes(book), /<strong>1 voto<\/strong><\/p>/);
+  assert.match(votes(alternative), /<strong>1 voto<\/strong> · Tu voto/);
+  assert.match(votes(nextMonth), /<strong>1 voto<\/strong> · Tu voto/);
+  await expectStatus(await friend.post(`${book}/comentarios`, { body: 'Aún no elegido.' }), 409);
+  await expectStatus(await owner.post(`${book}/seleccionar`, { startsOn: '2027-01-06', dueOn: '2027-01-31' }), 303);
+  await expectStatus(await owner.post(`${alternative}/votar`, {}), 303);
+  await expectStatus(await friend.post(`${book}/votar`, {}), 409);
+  assert.match(await page(friend, book), /Elegido con 1 voto/);
+
+  await expectStatus(await owner.post(`${book}/comentarios`, { body: 'Una lectura <b>divertida</b>.', chapter: 'Capítulo 1' }), 303);
+  const spoilerText = 'La nave vuelve sin la tripulación.';
+  const hiddenChapter = 'El regreso inesperado';
+  const spoiler = await expectStatus(await friend.post(`${book}/comentarios`, { body: spoilerText, chapter: hiddenChapter, spoiler: '1' }), 303);
+  const commentId = spoiler.headers.get('location')?.match(/#comentario-(\d+)$/)?.[1];
+  assert.ok(commentId);
+  await expectStatus(await owner.post(`${book}/valoracion`, { rating: '5' }), 303);
+  await expectStatus(await friend.post(`${book}/valoracion`, { rating: '0' }), 400);
+  await expectStatus(await friend.post(`${book}/valoracion`, { rating: '3' }), 303);
+  await expectStatus(await friend.post(`${book}/valoracion`, { rating: '4' }), 303);
+  await expectStatus(await owner.post(`${book}/cerrar`, {}), 303);
+  const archive = await page(owner, book);
+  assert.match(archive, /Lectura cerrada/);
+  assert.match(archive, /4,5 \/ 5/);
+  assert.match(archive, /Una lectura &lt;b&gt;divertida&lt;\/b&gt;/);
+  assert.match(archive, /Mostrar spoiler/);
+  assert.ok(!archive.includes(spoilerText) && !archive.includes(hiddenChapter));
+  const reveal = `${book}?spoiler=${commentId}`;
+  await expectStatus(await outsider.get(reveal), 404);
+  const revealed = await page(owner, reveal);
+  assert.ok(revealed.includes(spoilerText) && revealed.includes(hiddenChapter));
+  assert.ok(!(await page(friend, book)).includes(spoilerText));
+  await expectStatus(await friend.post(`${book}/comentarios`, { body: 'Gracias por la charla.' }), 303);
+});
+
+test('book club statistics use corrected progress and feed private annual goals without changing habits', async (t) => {
+  const { origin, store, advanceTo } = await startApp(t);
+  const owner = browser(origin);
+  const friend = browser(origin);
+  await register(owner, 'ana');
+  await register(friend, 'leo');
+  const statsPath = `${clubPath}/estadisticas`;
+  const preset = '/metas/nueva?plantilla=lectura-club&anio=2027';
+  await expectStatus(await friend.get(statsPath), 404);
+  await expectStatus(await friend.get(preset), 404);
+  await createClub(owner, friend);
+  await expectStatus(await friend.post(`${clubPath}/metas`, { year: '2027', cadence: 'monthly', target: '2' }), 403);
+  await expectStatus(await owner.post(`${clubPath}/metas`, { year: '2027', cadence: 'monthly', target: '2' }), 303);
+  await expectStatus(await owner.post(`${clubPath}/metas`, { year: '2027', cadence: 'yearly', target: '3' }), 303);
+  assert.match(await page(friend, preset), /name="clubReading" value="yes"/);
+  const saved = await expectStatus(await friend.post('/metas', {
+    kind: 'numeric', clubReading: 'yes', title: 'Leer dos libros con el club', year: '2027', unit: 'libros', target: '2', milestones: '1',
+  }), 303);
+  const goal = saved.headers.get('location');
+  assert.ok(/^\/metas\/\d+$/.test(goal));
+  await expectStatus(await owner.get(goal), 404);
+  const habit = await createHabit(friend, 'Leer diez páginas', 'daily');
+  await expectStatus(await friend.post(`${goal}/habitos`, { habitId: habit }), 303);
+  await expectStatus(await friend.post(`${goal}/progreso`, { amount: '50' }), 409);
+  assert.match(await page(friend, goal), /0 de 2 libros/);
+
+  await expectStatus(await friend.post(`${clubPath}/propuestas`, proposal), 303);
+  const [first] = proposalPaths(await page(owner, clubPath));
+  assert.ok(first);
+  await expectStatus(await owner.post(`${first}/seleccionar`, { startsOn: '2027-01-06', dueOn: '2027-01-31' }), 303);
+  await expectStatus(await owner.post(`${first}/progreso`, { status: 'reading', page: '30' }), 303);
+  await expectStatus(await friend.post(`${first}/progreso`, { status: 'completed', page: '0' }), 303);
+  assert.match(await page(friend, goal), /1 de 2 libros/);
+  await expectStatus(await friend.post(`${first}/progreso`, { status: 'reading', page: '150' }), 303);
+  assert.match(await page(friend, goal), /0 de 2 libros/);
+  advanceTo('2027-02-02');
+  await expectStatus(await owner.post('/entrar', { username: 'ana', password: testPassword }), 303);
+  await expectStatus(await friend.post('/entrar', { username: 'leo', password: testPassword }), 303);
+  await expectStatus(await friend.post(`${first}/progreso`, { status: 'completed', page: '150' }), 303);
+  await expectStatus(await owner.post(`${first}/valoracion`, { rating: '5' }), 303);
+  await expectStatus(await friend.post(`${first}/valoracion`, { rating: '4' }), 303);
+  await expectStatus(await owner.post(`${first}/cerrar`, {}), 303);
+  assert.match(await page(friend, goal), /1 de 2 libros/);
+  const friendId = store.findAccount('leo').id;
+  assert.deepEqual(store.checkInsBetween(friendId, '2027-01-06', '2027-02-02'), []);
+  const edit = await expectStatus(await friend.post(`${goal}/editar`, {
+    title: 'Leer tres libros', year: '2027', unit: 'libros', target: '3', milestones: '1, 2',
+  }), 303);
+  assert.equal(edit.headers.get('location'), goal);
+  assert.match(await page(friend, goal), /1 de 3 libros/);
+
+  await expectStatus(await owner.post(`${clubPath}/propuestas`, { ...proposal, title: 'La segunda historia', pages: '100' }), 303);
+  const [second] = proposalPaths(await page(owner, clubPath));
+  assert.ok(second);
+  await expectStatus(await owner.post(`${second}/seleccionar`, { startsOn: '2027-02-02', dueOn: '2027-02-26' }), 303);
+  await expectStatus(await friend.post(`${second}/progreso`, { status: 'reading', page: '50' }), 303);
+  await expectStatus(await owner.post(`${second}/valoracion`, { rating: '5' }), 303);
+  const dashboard = await page(friend, clubPath);
+  assert.match(dashboard, /Libros al mes · febrero de 2027[\s\S]*?1 de 2 libros/);
+  assert.match(dashboard, /Libros al año · 2027[\s\S]*?1 de 3 libros/);
+  assert.match(dashboard, /datetime="2027-02-28"/);
+  const stats = await page(friend, statsPath);
+  assert.match(stats, /Libros terminados en 2027<\/dt>\s*<dd>1<\/dd>/);
+  assert.match(stats, /Páginas leídas en el club \(total\)<\/dt>\s*<dd>546<\/dd>/);
+  assert.match(stats, /Valoración media dada<\/dt>\s*<dd>4,0 \/ 5<\/dd>/);
+  assert.match(stats, /Libros completados y cerrados<\/dt>\s*<dd>1<\/dd>/);
+  assert.match(stats, /Páginas leídas por los miembros<\/dt>\s*<dd>576<\/dd>/);
+  assert.match(stats, /Valoración media del club<\/dt>\s*<dd>4,7 \/ 5<\/dd>/);
+  assert.match(stats, /Libro más popular<\/dt>\s*<dd>\s*<a [^>]+>La segunda historia<\/a>/);
+  assert.match(stats, /<progress value="150" max="546" aria-label="enero de 2027: 150 páginas acumuladas">/);
+  assert.match(stats, /<progress value="546" max="546" aria-label="febrero de 2027: 546 páginas acumuladas">/);
+  assert.match(await page(friend, `${statsPath}?anio=2026`), /Libros terminados en 2026<\/dt>\s*<dd>0<\/dd>/);
+});
+
+test('book club keeps archived readings, reviews, and automatic goals across database restarts', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'ritmo-club-'));
+  const filename = join(directory, 'club.sqlite');
+  try {
+    const store = new Store(filename);
+    let groupId, bookId, userId, goalId;
+    try {
+      userId = store.createUser('ana', 'only a test fixture').id;
+      assert.ok(store.createGroup(userId, 'Club', 'test-invite'));
+      groupId = store.groupFor(userId).id;
+      store.bookClub.propose(groupId, userId, { ...proposal, pages: 496, cover: null });
+      bookId = store.bookClub.proposals(groupId, userId)[0].id;
+      assert.ok(store.bookClub.select(groupId, bookId, '2027-01-06', '2027-01-31'));
+      assert.ok(store.bookClub.setProgress(groupId, bookId, userId, 'completed', 496, '2027-01-06'));
+      assert.ok(store.bookClub.rate(groupId, bookId, userId, 5));
+      assert.ok(store.bookClub.comment(groupId, bookId, userId, { body: 'Vale la pena.', chapter: null, spoiler: false, day: '2027-01-06' }));
+      assert.ok(store.bookClub.close(groupId, bookId, '2027-01-06'));
+      goalId = store.saveGoal(userId, null, {
+        title: 'Leer con el club', year: 2027, kind: 'numeric', clubReading: true, unit: 'libros', target: 2, milestones: [],
+      });
+    } finally {
+      store.close();
+    }
+    const reopened = new Store(filename);
+    try {
+      assert.equal(reopened.bookClub.history(groupId)[0].id, bookId);
+      assert.equal(reopened.bookClub.history(groupId)[0].averageRating, 5);
+      assert.equal(reopened.bookClub.commentsFor(groupId, bookId, null)[0].body, 'Vale la pena.');
+      assert.equal(reopened.goalFor(userId, goalId).amount, 1);
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    unlinkSync(filename);
+    rmdirSync(directory);
+  }
+});
 
 test('only the configured admin account can see the account list, without credential data', async (t) => {
   const store = new Store(':memory:');

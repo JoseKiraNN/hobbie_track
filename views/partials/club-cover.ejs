@@ -1,0 +1,9 @@
+<% if (book.hasCover) { %>
+  <img class="club-cover" src="<%= bookHref(book.id) %>/portada" alt="" width="104" height="144" loading="lazy">
+<% } else { %>
+  <div class="club-cover club-cover-placeholder" aria-hidden="true">
+    <svg width="38" height="38" viewBox="0 0 16 16" shape-rendering="crispEdges" focusable="false">
+      <path fill="currentColor" fill-rule="evenodd" d="M2 2h5v1h2V2h5v1h1v10h-5v1H6v-1H1V3h1zm1 2v7h3v1h1V5H6V4zm7 0v1H9v7h1v-1h3V4z"/>
+    </svg>
+  </div>
+<% } %>

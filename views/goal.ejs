@@ -13,31 +13,36 @@
     <h2 id="goal-progress">Progreso de la meta</h2>
     <%- include('partials/goal-progress', { goal }) %>
     <% if (error) { %><p class="notice-error" role="alert"><%= error %></p><% } %>
-    <form class="stack" action="/metas/<%= goal.id %>/progreso" method="post">
-      <% if (goal.kind === 'numeric') { %>
-        <label for="goal-amount">Total conseguido (<%= goal.unit %>)</label>
-        <input id="goal-amount" name="amount" type="number" min="0" max="<%= maxGoalAmount %>" step="1"
-          value="<%= goal.amount %>" aria-describedby="goal-amount-hint" required>
-        <small id="goal-amount-hint">Escribe el total que llevas, no solo lo que quieres añadir.</small>
-      <% } else if (goal.kind === 'simple') { %>
-        <input type="hidden" name="done" value="0">
-        <label class="goal-check">
-          <input type="checkbox" name="done" value="1" <%= goal.amount === 1 ? 'checked' : '' %>> Meta cumplida
-        </label>
-      <% } else { %>
-        <input type="hidden" name="stepIds" value="<%= steps.map((step) => step.id).join(',') %>">
-        <fieldset class="goal-steps stack">
-          <legend>Pasos de la meta</legend>
-          <% for (const step of steps) { %>
-            <label class="goal-check">
-              <input type="checkbox" name="done" value="<%= step.id %>" <%= step.done ? 'checked' : '' %>>
-              <span><%= step.title %></span>
-            </label>
-          <% } %>
-        </fieldset>
-      <% } %>
-      <button type="submit">Guardar avance</button>
-    </form>
+    <% if (goal.kind === 'numeric' && goal.clubReading) { %>
+      <p>Se actualiza automáticamente con los libros que terminas en el <a href="/club-de-lectura">club de lectura</a> en <%= goal.year %>.</p>
+      <p class="muted">Esta meta es privada y no cambia tus registros de hábitos.</p>
+    <% } else { %>
+      <form class="stack" action="/metas/<%= goal.id %>/progreso" method="post">
+        <% if (goal.kind === 'numeric') { %>
+          <label for="goal-amount">Total conseguido (<%= goal.unit %>)</label>
+          <input id="goal-amount" name="amount" type="number" min="0" max="<%= maxGoalAmount %>" step="1"
+            value="<%= goal.amount %>" aria-describedby="goal-amount-hint" required>
+          <small id="goal-amount-hint">Escribe el total que llevas, no solo lo que quieres añadir.</small>
+        <% } else if (goal.kind === 'simple') { %>
+          <input type="hidden" name="done" value="0">
+          <label class="goal-check">
+            <input type="checkbox" name="done" value="1" <%= goal.amount === 1 ? 'checked' : '' %>> Meta cumplida
+          </label>
+        <% } else { %>
+          <input type="hidden" name="stepIds" value="<%= steps.map((step) => step.id).join(',') %>">
+          <fieldset class="goal-steps stack">
+            <legend>Pasos de la meta</legend>
+            <% for (const step of steps) { %>
+              <label class="goal-check">
+                <input type="checkbox" name="done" value="<%= step.id %>" <%= step.done ? 'checked' : '' %>>
+                <span><%= step.title %></span>
+              </label>
+            <% } %>
+          </fieldset>
+        <% } %>
+        <button type="submit">Guardar avance</button>
+      </form>
+    <% } %>
   </section>
   <% if (goal.kind === 'numeric') { %>
     <section class="card" aria-labelledby="goal-stages">

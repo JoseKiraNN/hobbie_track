@@ -1,0 +1,16 @@
+<% if (participants.length === 0) { %>
+  <p class="muted">Aún no se ha apuntado nadie.</p>
+<% } else { %>
+  <ul class="club-list club-readers">
+    <% for (const reader of participants) { %>
+      <li>
+        <p class="club-reader-name"><strong><%= reader.username %></strong> · <%= readingStatuses[reader.status] %></p>
+        <p class="muted"><%= reader.page %>/<%= book.pages %> páginas (<%= Math.round(100 * reader.page / book.pages) %>%)</p>
+        <progress value="<%= reader.page %>" max="<%= book.pages %>" aria-label="Avance de <%= reader.username %>"></progress>
+        <% if (reader.completedOn) { %>
+          <p class="muted">Completado el <time datetime="<%= reader.completedOn %>"><%= dateLabel(reader.completedOn) %></time></p>
+        <% } %>
+      </li>
+    <% } %>
+  </ul>
+<% } %>

@@ -1,0 +1,64 @@
+<%- include('partials/header') %>
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">Club de lectura</p>
+    <h1><%= title %></h1>
+    <a href="<%= bookClubPath %>">Volver al club</a>
+  </div>
+  <form class="date-filter" action="<%= bookClubPath %>/estadisticas" method="get">
+    <div class="stack">
+      <label for="reading-year">Año de lectura</label>
+      <input id="reading-year" name="anio" type="number" min="1000" max="9999" value="<%= year %>" required>
+    </div>
+    <button class="secondary" type="submit">Ver año</button>
+  </form>
+</div>
+
+<div class="habit-grid">
+  <section class="card" aria-labelledby="personal-stats">
+    <h2 id="personal-stats">Mi lectura</h2>
+    <dl class="club-stat-list">
+      <dt>Libros terminados en <%= year %></dt>
+      <dd><%= stats.personal.books %></dd>
+      <dt>Páginas leídas en el club (total)</dt>
+      <dd><%= stats.personal.pages %></dd>
+      <dt>Valoración media dada</dt>
+      <dd><%= stats.personal.averageRating === null ? 'Sin valoraciones' : `${ratingLabel(stats.personal.averageRating)} / 5` %></dd>
+    </dl>
+  </section>
+  <section class="card" aria-labelledby="group-stats">
+    <h2 id="group-stats">Todo el club</h2>
+    <dl class="club-stat-list">
+      <dt>Libros completados y cerrados</dt>
+      <dd><%= stats.club.books %></dd>
+      <dt>Páginas leídas por los miembros</dt>
+      <dd><%= stats.club.pages %></dd>
+      <dt>Valoración media del club</dt>
+      <dd><%= stats.club.averageRating === null ? 'Sin valoraciones' : `${ratingLabel(stats.club.averageRating)} / 5` %></dd>
+      <dt>Libro más popular</dt>
+      <dd><% if (stats.club.popular) { %>
+        <a href="<%= bookHref(stats.club.popular.id) %>"><%= stats.club.popular.title %></a>
+      <% } else { %>Sin valoraciones<% } %></dd>
+    </dl>
+    <small>El más popular es el de mejor media. Si hay empate, se elige el que tiene más valoraciones.</small>
+  </section>
+</div>
+
+<section class="card habit-management trend" aria-labelledby="reading-timeline">
+  <h2 id="reading-timeline">Mi avance mes a mes · <%= year %></h2>
+  <p class="muted">Páginas acumuladas en el club al final de cada mes, o hasta hoy en el mes actual. Las correcciones también cuentan.</p>
+  <% if (stats.timeline.length) { %>
+    <ol class="trend-list">
+      <% for (const { month, pages } of stats.timeline) { %>
+        <li>
+          <h3><%= monthLabel(month) %></h3>
+          <p><%= pages %> páginas<%= month === day.slice(0, 7) ? ' hasta hoy' : '' %></p>
+          <progress value="<%= pages %>" max="<%= chartMax %>" aria-label="<%= monthLabel(month) %>: <%= pages %> páginas acumuladas"></progress>
+        </li>
+      <% } %>
+    </ol>
+  <% } else { %>
+    <p>Aún no ha empezado ese año.</p>
+  <% } %>
+</section>
+<%- include('partials/footer') %>

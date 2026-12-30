@@ -31,6 +31,13 @@ npm start
 - **Metas anuales:** elige entre una meta **cuantificable** (leer 20 libros, con hitos opcionales como 5, 10 y 15), **una casilla** (viajar a Colombia) o una **lista de pasos** (graduarte: terminar exámenes, hacer la tesis e ir a la ceremonia). Guarda el total o marca y desmarca las casillas para corregir el avance. Una lista se completa cuando marcas todos sus pasos. Puedes vincular hábitos que te ayudan, pero sus registros no cambian el avance. Las metas son privadas.
 - **Grupo:** cada cuenta puede crear un grupo o unirse a uno por invitación. El código solo lo muestra la cuenta que creó el grupo. Compartir está desactivado por defecto: al activarlo, se muestran al grupo el usuario, el porcentaje de la semana actual y sus totales por estado. No se comparten nombres de hábitos ni registros individuales.
 
+## Club de lectura
+
+- Cada grupo tiene su propio club. Sus miembros pueden proponer libros y cambiar su voto entre las propuestas abiertas de un mismo mes. Quien creó el grupo elige y cierra las lecturas. Solo hay una abierta a la vez. Las portadas son opcionales y se sirven desde la propia aplicación.
+- Guarda tu avance para apuntarte a la lectura. El club ve tu estado y tu página, pero no tus hábitos ni tus metas privadas. El porcentaje del club es la media de los participantes. Al cerrar la lectura se conserva su avance y se puede seguir comentando y valorando. Los spoilers solo se muestran cuando eliges revelarlos.
+- El plazo de cada libro aparece junto a las metas mensuales y anuales. Para esas metas, un libro cuenta en el mes en que se cierra si al menos un miembro lo terminó. En **Metas** puedes crear una meta privada automática que cuenta los libros del club que terminas durante el año elegido. Puedes vincularle un hábito de lectura igual que a otras metas; no se crean ni modifican registros de hábitos automáticamente.
+- **Estadísticas** muestra tus libros terminados por año (2027 por defecto), las páginas registradas a lo largo del tiempo y los totales y las valoraciones del grupo. Las páginas se cuentan una vez por lector y libro; las correcciones ajustan el total. El libro más popular es el de mayor valoración media, con el número de valoraciones como desempate.
+
 ## Datos y configuración
 
 Los datos se guardan en un archivo SQLite en `%LOCALAPPDATA%\ritmo-2027\ritmo.sqlite` en Windows, o en `ritmo-2027\ritmo.sqlite` dentro de `$XDG_DATA_HOME` (por defecto, `~\.local\share`) en otros sistemas. El cambio de nombre no modifica esta ruta. Conserva ese archivo fuera del repositorio y de carpetas sincronizadas. Para hacer una copia de seguridad del archivo, detén primero el servidor.
@@ -92,6 +99,6 @@ El plan [Alwaysdata Free](https://www.alwaysdata.com/en/offers/) admite sitios N
 
 El archivo se guarda por defecto en `$HOME/.local/share/ritmo-2027/ritmo.sqlite`. Si usas `APP_DB`, especifica una ruta absoluta y persistente fuera de la carpeta de la app. Para mover tus datos locales, detén primero la app local y sube su archivo SQLite por SFTP a esa ruta privada **antes del primer arranque**. No lo incluyas en el paquete ni sobrescribas una base del servidor que ya tenga datos.
 
-Para actualizar, haz primero una copia de la base de datos con el sitio detenido, reemplaza solo los archivos de la aplicación y vuelve a arrancar el sitio con la misma ruta de SQLite. La migración de los tipos de meta se aplica automáticamente al arrancar: las metas anteriores siguen siendo cuantificables y conservan su avance, sus hitos y sus hábitos vinculados.
+Para actualizar, haz primero una copia de la base de datos con el sitio detenido, reemplaza solo los archivos de la aplicación y vuelve a arrancar el sitio con la misma ruta de SQLite. Las migraciones, incluidas las del club de lectura, se aplican automáticamente al arrancar. Las metas existentes conservan su tipo, avance, hitos y hábitos vinculados.
 
 En el alojamiento compartido, los intentos de inicio de sesión y registro a través del proxy comparten un límite de 20 cada 15 minutos. Deja `ADMIN_USERNAME` sin configurar hasta haber creado esa cuenta en el servidor o importado tu base: el código del grupo no restringe el registro de cuentas. No hay recuperación automática de contraseña.
